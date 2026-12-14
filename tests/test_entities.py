@@ -350,13 +350,13 @@ async def test_action_not_found(
 async def test_action_unreachable(
     hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
 ) -> None:
-    """Tell the user when the machine does not answer an action."""
+    """Ask the user to try again when the machine does not answer an action."""
     await maro.stop()
     with pytest.raises(HomeAssistantError) as err:
         await hass.services.async_call(
             SWITCH_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: POWER}, blocking=True
         )
-    assert err.value.translation_key == "machine_offline"
+    assert err.value.translation_key == "machine_unreachable"
 
 
 async def test_select_profile(

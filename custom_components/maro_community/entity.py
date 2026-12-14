@@ -54,9 +54,10 @@ class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):
                 translation_domain=DOMAIN, translation_key="reauth_required"
             ) from err
         except MaroUnreachableError as err:
-            # Its status may still say otherwise, e.g. right after switching it off.
+            # May be a weak Wi-Fi rather than a switched off machine, so the
+            # status is left alone and the user is only asked to try again.
             raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="machine_offline"
+                translation_domain=DOMAIN, translation_key="machine_unreachable"
             ) from err
         except MaroError as err:
             raise HomeAssistantError(

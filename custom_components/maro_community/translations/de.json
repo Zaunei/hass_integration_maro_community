@@ -147,6 +147,9 @@
     "machine_offline": {
       "message": "Die Maschine ist offline. Schalte sie ein und versuche es erneut."
     },
+    "machine_unreachable": {
+      "message": "Die Maschine hat nicht geantwortet. Prüfe, ob sie eingeschaltet ist und eine gute WLAN-Verbindung hat, und versuche es erneut."
+    },
     "profile_not_found": {
       "message": "Die Maschine kennt dieses Brühprofil nicht mehr."
     },

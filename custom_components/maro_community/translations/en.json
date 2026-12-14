@@ -147,6 +147,9 @@
     "machine_offline": {
       "message": "The machine is offline. Switch it on and try again."
     },
+    "machine_unreachable": {
+      "message": "The machine did not answer. Check that it is switched on and has a good Wi-Fi connection, then try again."
+    },
     "profile_not_found": {
       "message": "The machine does not know this brew profile anymore."
     },
