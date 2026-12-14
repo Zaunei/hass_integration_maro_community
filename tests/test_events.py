@@ -45,7 +45,6 @@ from homeassistant.util import dt as dt_util
 from .fake_maro import FakeMaro
 
 STATUS = "sensor.maro_model_1_status"
-POWER = "switch.maro_model_1_heating"
 PROFILE = "select.maro_model_1_brew_profile"
 
 pytestmark = pytest.mark.parametrize("follow_events", [True])
@@ -289,17 +288,21 @@ async def test_profiles_refreshed_after_offline(
     await hass.async_block_till_done()
     assert hass.states.get(STATUS).state == "offline"
 
+    # The machine answers again: the recovery poll brings back the status,
+    # which fetches the profiles once more.
     with (
         patch.object(
-            MaroClient, "post_action", return_value=Status(MachineStatus.IDLE, None)
+            MaroClient, "get_status", return_value=Status(MachineStatus.IDLE, None)
         ),
         patch.object(
-            MaroClient, "get_profiles", return_value=Profiles(active=None, profiles=[])
+            MaroClient,
+            "get_profiles",
+            return_value=Profiles(active=None, profiles=[]),
         ) as profiles,
     ):
-        await hass.services.async_call(
-            "switch", "turn_on", {"entity_id": POWER}, blocking=True
-        )
+        freezer.tick(timedelta(seconds=STATUS_INTERVAL))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
         for _ in range(50):
             await asyncio.sleep(0)
     assert hass.states.get(STATUS).state == "idle"

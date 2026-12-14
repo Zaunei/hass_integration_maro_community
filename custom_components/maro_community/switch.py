@@ -8,9 +8,10 @@ from maro_api import Action
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import OFF_STATUSES
+from .const import DOMAIN, OFF_STATUSES
 from .coordinator import MaroConfigEntry, MaroStatusCoordinator
 from .entity import MaroEntity
 
@@ -49,5 +50,11 @@ class MaroPowerSwitch(MaroEntity[MaroStatusCoordinator], SwitchEntity):
         await self._async_post_action(Action.SLEEP)
 
     async def _async_post_action(self, action: Action) -> None:
+        """Wake the machine or send it to sleep."""
+        if self.coordinator.offline:
+            # Do not try to reach a machine that is known offline.
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="machine_offline"
+            )
         status = await self._async_call(self.coordinator.client.post_action(action))
         self.coordinator.async_set_updated_data(status.status)

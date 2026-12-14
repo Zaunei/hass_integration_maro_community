@@ -209,6 +209,16 @@ class MaroStatusCoordinator(MaroCoordinator[str]):
             self._unknown_logged.add(status)
             LOGGER.warning("Unknown machine status %r, please report it", status)
 
+    @property
+    def offline(self) -> bool:
+        """Whether the machine is known to be offline or unavailable.
+
+        It either does not answer at all (offline), or its answers cannot be
+        trusted (unavailable). Entities report this state instead of trying
+        actions on the machine or asking the user to just try again.
+        """
+        return self.data == STATUS_OFFLINE or not self.last_update_success
+
     def _fetch_succeeded(self) -> None:
         super()._fetch_succeeded()
         self._stop_recovery()

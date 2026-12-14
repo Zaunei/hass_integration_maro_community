@@ -350,13 +350,42 @@ async def test_action_not_found(
 async def test_action_unreachable(
     hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
 ) -> None:
-    """Ask the user to try again when the machine does not answer an action."""
+    """Ask the user to try again when the machine does not answer an action.
+
+    The machine is not considered offline yet, it may just have weak Wi-Fi.
+    """
     await maro.stop()
     with pytest.raises(HomeAssistantError) as err:
         await hass.services.async_call(
             SWITCH_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: POWER}, blocking=True
         )
     assert err.value.translation_key == "machine_unreachable"
+
+
+async def test_action_offline(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    setup_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Do not try to act on a machine that is offline."""
+    await maro.stop()
+    freezer.tick(OFFLINE_AFTER)
+    await refresh(hass, setup_entry)
+    freezer.tick(OFFLINE_AFTER)
+    await refresh(hass, setup_entry)
+    assert hass.states.get(STATUS).state == "offline"
+    assert hass.states.get(POWER).state == STATE_OFF
+
+    with (
+        patch.object(setup_entry.runtime_data.client, "post_action") as call,
+        pytest.raises(HomeAssistantError) as err,
+    ):
+        await hass.services.async_call(
+            SWITCH_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: POWER}, blocking=True
+        )
+    assert err.value.translation_key == "machine_offline"
+    call.assert_not_called()
 
 
 async def test_select_profile(

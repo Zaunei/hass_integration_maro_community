@@ -18,7 +18,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN, STATUS_OFFLINE
+from .const import DOMAIN
 from .coordinator import (
     MaroConfigEntry,
     MaroProfilesCoordinator,
@@ -313,7 +313,7 @@ class MaroProfileSelect(MaroBrowseSelect[str]):
 
     async def async_select_option(self, option: str) -> None:
         """Make the profile the active one."""
-        if self._status.data == STATUS_OFFLINE or not self._status.last_update_success:
+        if self._status.offline:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="machine_offline"
             )
