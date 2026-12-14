@@ -5,7 +5,13 @@ from __future__ import annotations
 from collections.abc import Awaitable
 from typing import Any
 
-from maro_api import MaroAuthError, MaroBusyError, MaroCertificateError, MaroError
+from maro_api import (
+    MaroAuthError,
+    MaroBusyError,
+    MaroCertificateError,
+    MaroError,
+    MaroUnreachableError,
+)
 
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -46,6 +52,11 @@ class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):
             self.coordinator.config_entry.async_start_reauth(self.hass)
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="reauth_required"
+            ) from err
+        except MaroUnreachableError as err:
+            # Its status may still say otherwise, e.g. right after switching it off.
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="machine_offline"
             ) from err
         except MaroError as err:
             raise HomeAssistantError(
