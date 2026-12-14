@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 from unittest.mock import patch
 
+from maro_api import certificate_info
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -14,10 +15,12 @@ from custom_components.maro_community.const import (
     CONF_MODEL,
     CONF_PROFILES_INTERVAL,
     CONF_STATUS_INTERVAL,
+    CONF_UPDATE_METHOD,
     DOMAIN,
     MODEL_1,
+    UPDATE_EVENTS,
+    UPDATE_POLLING,
 )
-from custom_components.maro_community.tls import certificate_info
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_TOKEN
 from homeassistant.core import HomeAssistant
@@ -75,14 +78,11 @@ async def test_user_flow(hass: HomeAssistant, maro: FakeMaro, maro_port: int) ->
 async def test_user_flow_known_certificate(
     hass: HomeAssistant, maro: FakeMaro, maro_port: int
 ) -> None:
-    """Skip the confirmation of the built-in certificate."""
+    """Skip confirmation for a certificate signed by the trusted root."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
     )
-    with patch(
-        "custom_components.maro_community.tls.KNOWN_CERTIFICATES",
-        (maro.certificate.cert_pem,),
-    ):
+    with patch("custom_components.maro_community.tls.ROOT_CA", maro.certificate.ca_pem):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_HOST: "127.0.0.1"}
         )
@@ -352,6 +352,7 @@ async def test_reconfigure_keeps_token(
     assert result["reason"] == "reconfigure_successful"
     assert config_entry.data[CONF_HOST] == "127.0.0.1"
     assert config_entry.data[CONF_TOKEN] == TOKEN
+    await hass.async_block_till_done()
 
 
 async def test_reconfigure_loaded_entry(
@@ -399,12 +400,19 @@ async def test_options_change_intervals(
     assert result["step_id"] == "init"
 
     result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_UPDATE_METHOD: UPDATE_POLLING}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "polling"
+
+    result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {CONF_STATUS_INTERVAL: 0, CONF_PROFILES_INTERVAL: 86400},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
     assert config_entry.options == {
+        CONF_UPDATE_METHOD: UPDATE_POLLING,
         CONF_STATUS_INTERVAL: 0,
         CONF_PROFILES_INTERVAL: 86400,
     }
@@ -418,6 +426,9 @@ async def test_options_change_intervals(
 
     # The form shows the current values next time.
     result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_UPDATE_METHOD: UPDATE_POLLING}
+    )
     schema = result["data_schema"].schema
     suggested = {str(key): key.description["suggested_value"] for key in schema}
     assert suggested == {CONF_STATUS_INTERVAL: 0, CONF_PROFILES_INTERVAL: 86400}
@@ -435,6 +446,9 @@ async def test_options_reject_negative(
     await hass.async_block_till_done()
 
     result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_UPDATE_METHOD: UPDATE_POLLING}
+    )
     schema = result["data_schema"].schema
     suggested = {str(key): key.description["suggested_value"] for key in schema}
     assert suggested == {CONF_STATUS_INTERVAL: 10, CONF_PROFILES_INTERVAL: 60}
@@ -444,6 +458,47 @@ async def test_options_reject_negative(
             result["flow_id"],
             {CONF_STATUS_INTERVAL: -1, CONF_PROFILES_INTERVAL: 0},
         )
+
+
+@pytest.mark.parametrize("update_method", [UPDATE_EVENTS])
+async def test_options_switch_methods(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    maro_port: int,
+    config_entry: MockConfigEntry,
+) -> None:
+    """Switch between events and polling, keeping the intervals."""
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    schema = result["data_schema"].schema
+    suggested = {str(key): key.description["suggested_value"] for key in schema}
+    assert suggested == {CONF_UPDATE_METHOD: UPDATE_EVENTS}
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_UPDATE_METHOD: UPDATE_POLLING}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_STATUS_INTERVAL: 5, CONF_PROFILES_INTERVAL: 30}
+    )
+    await hass.async_block_till_done()
+    assert config_entry.runtime_data.status.update_interval == timedelta(seconds=5)
+
+    # Events need no intervals: no second step.
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_UPDATE_METHOD: UPDATE_EVENTS}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert config_entry.options == {
+        CONF_UPDATE_METHOD: UPDATE_EVENTS,
+        CONF_STATUS_INTERVAL: 5,
+        CONF_PROFILES_INTERVAL: 30,
+    }
+    assert config_entry.runtime_data.status.update_interval is None
+    assert config_entry.runtime_data.profiles.update_interval is None
 
 
 async def test_reauth_empty_token(

@@ -63,6 +63,16 @@
   "options": {
     "step": {
       "init": {
+        "title": "Updates",
+        "description": "How changes of the machine reach Home Assistant.",
+        "data": {
+          "update_method": "Update method"
+        },
+        "data_description": {
+          "update_method": "Server-sent events show every change immediately, without polling. Polling asks the machine periodically, at intervals that can optionally be adjusted."
+        }
+      },
+      "polling": {
         "title": "Polling",
         "description": "How often Home Assistant asks the machine, in seconds. 0 turns polling off.\n\nYour own heating and profile changes always show up immediately. Without polling, the status only updates via `homeassistant.update_entity`, and the profiles only via the *Reload profiles* button or `homeassistant.update_entity`.",
         "data": {
@@ -73,6 +83,14 @@
           "status_interval": "Status and heating. Default: 10 seconds.",
           "profiles_interval": "The brew profiles. Default: 60 seconds. With 0, they only reload on demand."
         }
+      }
+    }
+  },
+  "selector": {
+    "update_method": {
+      "options": {
+        "events": "Server-sent events (recommended)",
+        "polling": "Polling"
       }
     }
   },

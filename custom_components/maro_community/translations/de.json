@@ -63,7 +63,17 @@
   "options": {
     "step": {
       "init": {
-        "title": "Abfrage",
+        "title": "Aktualisierung",
+        "description": "Wie Änderungen der Maschine zu Home Assistant gelangen.",
+        "data": {
+          "update_method": "Aktualisierungsart"
+        },
+        "data_description": {
+          "update_method": "Server-Sent Events zeigen jede Änderung sofort, ohne Polling. Beim Polling fragt Home Assistant die Maschine regelmäßig ab, in Intervallen, die optional auch einstellbar sind."
+        }
+      },
+      "polling": {
+        "title": "Polling",
         "description": "Wie oft Home Assistant die Maschine abfragt, in Sekunden. 0 schaltet die Abfrage ab.\n\nEigene Heizungs- und Profiländerungen erscheinen immer sofort. Ohne Abfrage aktualisiert sich der Status nur über `homeassistant.update_entity`, die Profile nur über die Taste *Profile neu laden* oder `homeassistant.update_entity`.",
         "data": {
           "status_interval": "Status-Intervall",
@@ -73,6 +83,14 @@
           "status_interval": "Status und Heizung. Standard: 10 Sekunden.",
           "profiles_interval": "Die Brühprofile. Standard: 60 Sekunden. Mit 0 werden sie nur auf Wunsch neu geladen."
         }
+      }
+    }
+  },
+  "selector": {
+    "update_method": {
+      "options": {
+        "events": "Server-Sent Events (empfohlen)",
+        "polling": "Polling"
       }
     }
   },

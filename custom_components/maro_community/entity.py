@@ -5,18 +5,14 @@ from __future__ import annotations
 from collections.abc import Awaitable
 from typing import Any
 
+from maro_api import MaroAuthError, MaroBusyError, MaroCertificateError, MaroError
+
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_MODEL, DEFAULT_MODEL, DOMAIN, MANUFACTURER, MODELS
 from .coordinator import MaroCoordinator
-from .exceptions import (
-    MaroAuthError,
-    MaroBusyError,
-    MaroCertificateError,
-    MaroError,
-)
 
 
 class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):

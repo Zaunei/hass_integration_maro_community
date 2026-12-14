@@ -6,17 +6,18 @@ from collections.abc import AsyncGenerator, Generator
 from functools import partial
 from unittest.mock import MagicMock, patch
 
+from maro_api import MaroClient, async_fetch_certificate
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.maro_community.api import MaroClient
 from custom_components.maro_community.const import (
     CONF_CERTIFICATE,
     CONF_MODEL,
+    CONF_UPDATE_METHOD,
     DOMAIN,
     MODEL_1,
+    UPDATE_POLLING,
 )
-from custom_components.maro_community.tls import async_fetch_certificate
 from homeassistant.const import CONF_HOST, CONF_TOKEN
 from homeassistant.core import HomeAssistant
 
@@ -87,7 +88,17 @@ def maro_port(maro: FakeMaro) -> Generator[int]:
 
 
 @pytest.fixture
-def config_entry(certificate: ServerCertificate) -> MockConfigEntry:
+def update_method() -> str:
+    """Return how the config entry follows the machine.
+
+    Most tests poll, which they drive step by step; test_events.py follows the
+    event stream.
+    """
+    return UPDATE_POLLING
+
+
+@pytest.fixture
+def config_entry(certificate: ServerCertificate, update_method: str) -> MockConfigEntry:
     """Return a config entry trusting the fake machine."""
     return MockConfigEntry(
         domain=DOMAIN,
@@ -98,4 +109,5 @@ def config_entry(certificate: ServerCertificate) -> MockConfigEntry:
             CONF_CERTIFICATE: certificate.cert_pem,
             CONF_MODEL: MODEL_1,
         },
+        options={CONF_UPDATE_METHOD: update_method},
     )

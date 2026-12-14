@@ -17,6 +17,7 @@ class ServerCertificate:
     """A server certificate and its key, PEM encoded."""
 
     cert_pem: str
+    ca_pem: str
     key_pem: str
 
 
@@ -94,6 +95,7 @@ def create_server_certificate(
     )
     return ServerCertificate(
         cert_pem=cert.public_bytes(serialization.Encoding.PEM).decode(),
+        ca_pem=ca_cert.public_bytes(serialization.Encoding.PEM).decode(),
         key_pem=key.private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,

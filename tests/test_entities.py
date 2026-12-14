@@ -4,18 +4,17 @@ from __future__ import annotations
 
 from datetime import timedelta
 from pathlib import Path
-from ssl import SSLContext
 from unittest.mock import MagicMock, patch
 
 from aiohttp import ClientSession
 from freezegun.api import FrozenDateTimeFactory
+from maro_api import MaroClient, MaroConnectionError, MaroNotFoundError
 import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
 
-from custom_components.maro_community.api import MaroClient
 from custom_components.maro_community.const import (
     CARD_URL,
     CONF_PROFILES_INTERVAL,
@@ -26,10 +25,6 @@ from custom_components.maro_community.const import (
 )
 from custom_components.maro_community.diagnostics import (
     async_get_config_entry_diagnostics,
-)
-from custom_components.maro_community.exceptions import (
-    MaroConnectionError,
-    MaroNotFoundError,
 )
 from custom_components.maro_community.select import _unique
 from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN, SERVICE_PRESS
@@ -124,7 +119,7 @@ async def refresh(hass: HomeAssistant, setup_entry: MockConfigEntry) -> None:
 
 def profile_requests(maro: FakeMaro) -> int:
     """Count the requests of the profile list."""
-    return maro.requests.count(("GET", "/api/profiles", f"Bearer {TOKEN}"))
+    return maro.requests.count(("GET", "/api/v1/profiles", f"Bearer {TOKEN}"))
 
 
 async def test_polling(
@@ -321,7 +316,8 @@ async def test_offline_at_startup_fetches_profiles(
     await maro.stop()
     config_entry.add_to_hass(hass)
     hass.config_entries.async_update_entry(
-        config_entry, options={CONF_PROFILES_INTERVAL: profiles_interval}
+        config_entry,
+        options={**config_entry.options, CONF_PROFILES_INTERVAL: profiles_interval},
     )
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
@@ -371,8 +367,8 @@ async def test_action_not_found(
     with (
         patch.object(
             setup_entry.runtime_data.client,
-            "preheat",
-            side_effect=MaroNotFoundError("Not found: POST /api/action"),
+            "post_action",
+            side_effect=MaroNotFoundError("POST /api/v1/action: 404 Not Found", 404),
         ),
         pytest.raises(HomeAssistantError) as err,
     ):
@@ -695,9 +691,15 @@ async def test_multiple_machines(
     ports = {"192.0.2.1": maro.port, "192.0.2.2": other.port}
 
     def client(
-        session: ClientSession, host: str, token: str, context: SSLContext
+        host: str, token: str, *, session: ClientSession, ca_cert: str
     ) -> MaroClient:
-        return MaroClient(session, "127.0.0.1", token, context, port=ports[host])
+        return MaroClient(
+            "127.0.0.1",
+            token,
+            session=session,
+            ca_cert=ca_cert,
+            port=ports[host],
+        )
 
     first = MockConfigEntry(
         domain=DOMAIN,
@@ -741,7 +743,7 @@ async def test_setup_without_profiles(
     with patch.object(
         MaroClient,
         "get_profiles",
-        side_effect=MaroNotFoundError("Not found: GET /api/profiles"),
+        side_effect=MaroNotFoundError("GET /api/v1/profiles: 404 Not Found", 404),
     ):
         assert await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()
