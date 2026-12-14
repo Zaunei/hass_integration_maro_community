@@ -3,7 +3,9 @@ rules:
   action-setup:
     status: exempt
     comment: The integration provides no actions of its own.
-  appropriate-polling: done
+  appropriate-polling:
+    status: exempt
+    comment: The machine pushes changes over SSE. Periodic status checks are limited to outage recovery.
   brands: done
   common-modules: done
   config-flow: done

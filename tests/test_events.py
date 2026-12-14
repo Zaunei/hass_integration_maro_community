@@ -1,4 +1,4 @@
-"""Tests of following the machine's event stream instead of polling."""
+"""Tests of following the machine's event stream."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from maro_api import (
     MaroClient,
     MaroConnectionError,
     MaroNotFoundError,
+    MaroResponseError,
     MaroUnreachableError,
     Profiles,
     Status,
@@ -28,11 +29,17 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.maro_community.const import OFFLINE_AFTER, STATUS_INTERVAL
+from custom_components.maro_community.const import (
+    DOMAIN,
+    OFFLINE_AFTER,
+    STATUS_INTERVAL,
+)
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from .fake_maro import FakeMaro
@@ -62,7 +69,7 @@ async def until(hass: HomeAssistant, entity_id: str, state: str) -> None:
 async def test_follow_events(
     hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
 ) -> None:
-    """Show the changes the machine pushes, without polling."""
+    """Show the changes the machine pushes."""
     await setup(hass, config_entry)
     runtime = config_entry.runtime_data
     assert runtime.status.update_interval is None
@@ -346,22 +353,175 @@ async def test_auth_error_starts_reauth(
     assert [flow["context"]["source"] for flow in flows] == [SOURCE_REAUTH]
 
 
+@pytest.fixture
+def retry_now() -> Any:
+    """Retry a refused stream right away."""
+    with patch("custom_components.maro_community.coordinator.STREAM_RETRY_SECONDS", 0):
+        yield
+
+
+def refused_issue(hass: HomeAssistant, entry: MockConfigEntry) -> Any:
+    """Return the repair issue of a refused stream, if any."""
+    return ir.async_get(hass).async_get_issue(
+        DOMAIN, f"stream_refused_{entry.entry_id}"
+    )
+
+
+@pytest.mark.usefixtures("maro_port", "retry_now")
 async def test_stream_refused(
     hass: HomeAssistant,
-    maro_port: int,
+    maro: FakeMaro,
     config_entry: MockConfigEntry,
     events: ScriptedEvents,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A machine without events is polled at fixed intervals."""
+    """Stay unavailable and retry while the machine refuses the stream."""
     await setup(hass, config_entry)
     runtime = config_entry.runtime_data
-    assert runtime.status.update_interval is None
+    await events.send(hass, Connected(), status("idle"))
     await events.send(hass, Disconnected(None))
     await events.send(hass, MaroNotFoundError("404", 404))
-    assert runtime.status.update_interval == timedelta(seconds=10)
-    assert runtime.profiles.update_interval == timedelta(seconds=60)
-    assert "falling back to polling" in caplog.text
+    assert runtime.status.update_interval is None
+    assert runtime.profiles.update_interval is None
+    assert hass.states.get(STATUS).state == STATE_UNAVAILABLE
+    assert hass.states.get(PROFILE).state == STATE_UNAVAILABLE
+    assert refused_issue(hass, config_entry) is not None
+
+    # Refused again: no second warning.
+    await events.send(hass, MaroNotFoundError("404", 404))
+    assert hass.states.get(STATUS).state == STATE_UNAVAILABLE
+    assert caplog.text.count("refused the event stream") == 1
+
+    # Refreshing does not ask the machine, nor bring the entities back.
+    maro.requests.clear()
+    await async_setup_component(hass, "homeassistant", {})
+    for entity_id in (STATUS, PROFILE):
+        await hass.services.async_call(
+            "homeassistant", "update_entity", {"entity_id": entity_id}, blocking=True
+        )
+    assert maro.requests == []
+    assert hass.states.get(STATUS).state == STATE_UNAVAILABLE
+    assert hass.states.get(PROFILE).state == STATE_UNAVAILABLE
+    for coordinator in (runtime.status, runtime.profiles):
+        assert coordinator.last_exception.translation_key == "stream_refused"
+
+    await events.send(hass, Connected(), status("brewing"))
+    assert hass.states.get(STATUS).state == "brewing"
+    await until(hass, PROFILE, "Classic")
+    assert refused_issue(hass, config_entry) is None
+    assert "accepts the event stream again" in caplog.text
+
+
+@pytest.mark.usefixtures("maro_port", "retry_now")
+async def test_disconnect_after_stream_refusal(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    events: ScriptedEvents,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A failed retry must not mark the machine offline or restart probes."""
+    await setup(hass, config_entry)
+    await events.send(hass, Connected(), status("idle"))
+    await events.send(hass, MaroNotFoundError("404", 404))
+    await events.send(hass, Disconnected(MaroUnreachableError("timeout")))
+
+    with patch.object(MaroClient, "get_status") as call:
+        for delay in (OFFLINE_AFTER, timedelta(seconds=STATUS_INTERVAL)):
+            freezer.tick(delay)
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+            assert hass.states.get(STATUS).state == STATE_UNAVAILABLE
+    call.assert_not_called()
+    assert refused_issue(hass, config_entry) is not None
+
+
+@pytest.mark.usefixtures("maro_port", "retry_now")
+@pytest.mark.parametrize("refresh_fails", [False, True])
+async def test_stream_refused_during_refresh(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    events: ScriptedEvents,
+    refresh_fails: bool,
+) -> None:
+    """Neither a late response nor cached data can undo a stream refusal."""
+    await setup(hass, config_entry)
+    await events.send(hass, Connected(), status("idle"))
+
+    async def fetch() -> Status:
+        await events.send(hass, MaroNotFoundError("404", 404))
+        if refresh_fails:
+            raise MaroConnectionError("invalid response")
+        return Status(MachineStatus.BREWING, None)
+
+    with patch.object(MaroClient, "get_status", side_effect=fetch):
+        await config_entry.runtime_data.status.async_refresh()
+    assert refused_issue(hass, config_entry) is not None
+    assert hass.states.get(STATUS).state == STATE_UNAVAILABLE
+    assert not config_entry.runtime_data.status.last_update_success
+
+
+@pytest.mark.usefixtures("maro_port", "retry_now")
+async def test_stream_refused_while_offline(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    events: ScriptedEvents,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A refusal stops asking an offline machine whether it is back."""
+    await setup(hass, config_entry)
+    await events.send(hass, Connected(), status("idle"))
+    await events.send(hass, Disconnected(MaroUnreachableError("timeout")))
+    freezer.tick(OFFLINE_AFTER)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get(STATUS).state == "offline"
+
+    await events.send(hass, MaroNotFoundError("404", 404))
+    assert hass.states.get(STATUS).state == STATE_UNAVAILABLE
+    with patch.object(MaroClient, "get_status") as call:
+        freezer.tick(timedelta(seconds=STATUS_INTERVAL))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    call.assert_not_called()
+    assert hass.states.get(STATUS).state == STATE_UNAVAILABLE
+
+
+@pytest.mark.usefixtures("maro_port", "retry_now")
+async def test_stream_refused_temporarily(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    events: ScriptedEvents,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Too many requests is a lost stream, not a refusal."""
+    await setup(hass, config_entry)
+    await events.send(hass, Connected(), status("idle"))
+    await events.send(hass, MaroResponseError("429", 429))
+    assert hass.states.get(STATUS).state == "idle"
+    assert refused_issue(hass, config_entry) is None
+
+    # Like a lost stream, the machine is asked after a while.
+    with patch.object(
+        MaroClient, "get_status", return_value=Status(MachineStatus.PREHEATING, None)
+    ):
+        freezer.tick(OFFLINE_AFTER)
+        async_fire_time_changed(hass)
+        await config_entry.runtime_data.status._probe
+    assert hass.states.get(STATUS).state == "preheating"
+
+
+@pytest.mark.usefixtures("maro_port", "retry_now")
+async def test_unload_removes_refused_issue(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    events: ScriptedEvents,
+) -> None:
+    """The repair issue does not outlive the config entry."""
+    await setup(hass, config_entry)
+    await events.send(hass, MaroNotFoundError("404", 404))
+    assert refused_issue(hass, config_entry) is not None
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    assert refused_issue(hass, config_entry) is None
 
 
 async def test_unload_stops_waiting(

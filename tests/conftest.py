@@ -88,26 +88,18 @@ def maro_port(maro: FakeMaro) -> Generator[int]:
 
 @pytest.fixture
 def follow_events() -> bool:
-    """Return whether the config entry follows the event stream.
-
-    Most tests poll, which they drive step by step; test_events.py follows the
-    event stream.
-    """
+    """Only stream tests need a live event stream."""
     return False
 
 
 @pytest.fixture(autouse=True)
 def mock_event_stream(follow_events: bool) -> Generator[None]:
-    """Fall back to polling right away, unless the test follows events."""
+    """Let non-stream tests drive refreshes explicitly."""
     if follow_events:
         yield
         return
 
-    def start(stream: MaroEventStream) -> None:
-        stream._status.async_enable_polling()
-        stream._profiles.async_enable_polling()
-
-    with patch.object(MaroEventStream, "async_start", start):
+    with patch.object(MaroEventStream, "async_start"):
         yield
 
 

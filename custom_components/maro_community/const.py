@@ -25,14 +25,18 @@ DEFAULT_MODEL: Final = MODEL_1
 CONF_CERTIFICATE: Final = "certificate"
 CONF_MODEL: Final = "model"
 
-# Polling intervals in seconds, the fallback when the event stream is refused.
+# Seconds between recovery checks while the machine is offline or unavailable.
 STATUS_INTERVAL: Final = 10
-# Profiles rarely change; changes from Home Assistant return them anyway, and
-# they can be reloaded on demand.
-PROFILES_INTERVAL: Final = 60
 
-# Failed polls in a row that keep the last data before entities go unavailable.
-TOLERATED_FAILED_POLLS: Final = 3
+# Seconds between attempts to open an event stream the machine refused.
+STREAM_RETRY_SECONDS: Final = 60
+# Statuses that refuse the event stream only for now, handled like a lost
+# connection rather than a refusal.
+STREAM_TRANSIENT_STATUSES: Final = frozenset({408, 429})
+
+# Failed refreshes in a row, e.g. with update_entity, that keep the last data
+# before entities go unavailable.
+TOLERATED_FAILED_REFRESHES: Final = 3
 # A machine that does not answer at all for this long is switched off, which
 # is a normal state, not an error. With the event stream, it is how long the
 # stream may be lost before the status is offline, or unavailable.

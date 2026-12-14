@@ -151,10 +151,13 @@
       "message": "Die Maschine kennt dieses Brühprofil nicht mehr."
     },
     "profiles_paused": {
-      "message": "Die Profile werden nicht abgefragt, solange die Maschine nicht antwortet."
+      "message": "Die Profile können nicht aktualisiert werden, solange die Maschine nicht antwortet."
     },
     "reauth_required": {
       "message": "Die Maschine akzeptiert den API-Token oder das Zertifikat nicht mehr. Verbinde sie in den Integrationseinstellungen neu."
+    },
+    "stream_refused": {
+      "message": "Die Maschine verweigert den Ereignisstream, ihr Zustand ist daher nicht bekannt."
     }
   },
   "issues": {
@@ -165,6 +168,10 @@
     "certificate_expired": {
       "title": "Das Zertifikat von {name} ist abgelaufen",
       "description": "Das Zertifikat, dem Home Assistant bei {name} vertraut, ist am {date} abgelaufen, die Maschine ist daher nicht mehr erreichbar. Das Zertifikat der Maschine lässt sich nur durch ein Firmware-Update erneuern. Danach bittet Home Assistant dich, die Integration neu zu verbinden."
+    },
+    "stream_refused": {
+      "title": "{name} verweigert den Ereignisstream",
+      "description": "{name} verweigert den Ereignisstream, über den Home Assistant ihr folgt: {error}\n\nBis sie ihn akzeptiert, sind ihre Entitäten nicht verfügbar. Home Assistant versucht es jede Minute erneut. Stelle sicher, dass die Maschine Firmware 2.2.1 oder neuer verwendet."
     }
   }
 }

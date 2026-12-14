@@ -34,9 +34,6 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_HOST, CONF_TOKEN
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
-    NumberSelector,
-    NumberSelectorConfig,
-    NumberSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -57,11 +54,6 @@ from .tls import is_known_certificate, validate_certificate
 _HOSTNAME_RE = re.compile(r"(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))*")
 HOST_SCHEMA = vol.Schema({vol.Required(CONF_HOST): str})
 TOKEN_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
-INTERVAL_SELECTOR = NumberSelector(
-    NumberSelectorConfig(
-        min=0, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="s"
-    )
-)
 
 
 class MaroConfigFlow(ConfigFlow, domain=DOMAIN):

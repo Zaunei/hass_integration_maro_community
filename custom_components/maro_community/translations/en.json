@@ -151,10 +151,13 @@
       "message": "The machine does not know this brew profile anymore."
     },
     "profiles_paused": {
-      "message": "The profiles are not polled while the machine does not answer."
+      "message": "Profiles cannot be refreshed while the machine is not responding."
     },
     "reauth_required": {
       "message": "The machine no longer accepts the API token or certificate. Reconnect it in the integration settings."
+    },
+    "stream_refused": {
+      "message": "The machine refuses the event stream, so its state is not known."
     }
   },
   "issues": {
@@ -165,6 +168,10 @@
     "certificate_expired": {
       "title": "The certificate of {name} has expired",
       "description": "The certificate Home Assistant trusts for {name} expired on {date}, so the machine cannot be reached anymore. The machine's certificate can only be renewed by a firmware update. Home Assistant then asks you to reconnect the integration."
+    },
+    "stream_refused": {
+      "title": "{name} refuses the event stream",
+      "description": "{name} refuses the event stream that Home Assistant uses to follow it: {error}\n\nUntil it accepts the stream, its entities are unavailable. Home Assistant tries again every minute. Make sure the machine runs firmware 2.2.1 or newer."
     }
   }
 }
