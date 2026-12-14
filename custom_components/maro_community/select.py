@@ -11,12 +11,13 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from maro_api import MaroNotFoundError, Profile, ProfileId, Profiles
+
 from homeassistant.components.select import SelectEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .api import Profile, Profiles
 from .const import DOMAIN, STATUS_OFFLINE
 from .coordinator import (
     MaroConfigEntry,
@@ -24,7 +25,6 @@ from .coordinator import (
     MaroStatusCoordinator,
 )
 from .entity import MaroEntity
-from .exceptions import MaroNotFoundError
 
 PARALLEL_UPDATES = 1
 
@@ -46,6 +46,11 @@ async def async_setup_entry(
             MaroProfileSelect(coordinator, browser, entry.runtime_data.status),
         ]
     )
+
+
+def _find(profiles: Profiles, profile_id: ProfileId | None) -> Profile | None:
+    """Return the profile with the given ID."""
+    return next((p for p in profiles.profiles if p.id == profile_id), None)
 
 
 def _keys(profile: Profile) -> tuple[str, CoffeeKey]:
@@ -138,7 +143,7 @@ class ProfileBrowser:
         profiles = self.profiles
         if profiles.active != self._followed:
             self._followed = profiles.active
-            active = profiles.get(profiles.active)
+            active = _find(profiles, profiles.active)
             if active is not None:
                 self._roaster, self._coffee = _keys(active)
         roasters = list(self._roaster_choices().values())
@@ -295,7 +300,7 @@ class MaroProfileSelect(MaroBrowseSelect[str]):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the details of the active profile."""
         profiles = self.coordinator.data
-        profile = profiles.get(profiles.active)
+        profile = _find(profiles, profiles.active)
         if profile is None:
             return {"profile_id": None}
         return {
@@ -308,7 +313,7 @@ class MaroProfileSelect(MaroBrowseSelect[str]):
 
     async def async_select_option(self, option: str) -> None:
         """Make the profile the active one."""
-        if self._status.data == STATUS_OFFLINE:
+        if self._status.data == STATUS_OFFLINE or not self._status.last_update_success:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="machine_offline"
             )

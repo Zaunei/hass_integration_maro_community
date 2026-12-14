@@ -4,35 +4,25 @@ from __future__ import annotations
 
 from datetime import timedelta
 from pathlib import Path
-from ssl import SSLContext
 from unittest.mock import MagicMock, patch
 
 from aiohttp import ClientSession
 from freezegun.api import FrozenDateTimeFactory
+from maro_api import MaroClient, MaroConnectionError, MaroNotFoundError
 import pytest
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    async_fire_time_changed,
-)
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.maro_community.api import MaroClient
 from custom_components.maro_community.const import (
     CARD_URL,
-    CONF_PROFILES_INTERVAL,
     DOMAIN,
     MODEL_1,
     OFFLINE_AFTER,
-    TOLERATED_FAILED_POLLS,
+    TOLERATED_FAILED_REFRESHES,
 )
 from custom_components.maro_community.diagnostics import (
     async_get_config_entry_diagnostics,
 )
-from custom_components.maro_community.exceptions import (
-    MaroConnectionError,
-    MaroNotFoundError,
-)
 from custom_components.maro_community.select import _unique
-from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN, SERVICE_PRESS
 from homeassistant.components.select import (
     ATTR_OPTION,
     DOMAIN as SELECT_DOMAIN,
@@ -49,13 +39,11 @@ from homeassistant.const import (
     STATE_ON,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
-    EntityCategory,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
-from homeassistant.util import dt as dt_util
 
 from .fake_maro import TOKEN, FakeMaro
 
@@ -68,7 +56,6 @@ POWER = "switch.maro_model_1_heating"
 ROASTER = "select.maro_model_1_roaster"
 COFFEE = "select.maro_model_1_coffee"
 PROFILE = "select.maro_model_1_brew_profile"
-RELOAD = "button.maro_model_1_reload_profiles"
 
 
 @pytest.fixture
@@ -102,9 +89,6 @@ async def test_states(
     assert profile.attributes["profile_id"] == "1/2/3"
     assert profile.attributes["mode"] == "expert"
 
-    reload = er.async_get(hass).async_get(RELOAD)
-    assert reload.entity_category is EntityCategory.CONFIG
-
 
 async def select(hass: HomeAssistant, entity_id: str, option: str) -> None:
     """Select an option of a select entity."""
@@ -117,30 +101,29 @@ async def select(hass: HomeAssistant, entity_id: str, option: str) -> None:
 
 
 async def refresh(hass: HomeAssistant, setup_entry: MockConfigEntry) -> None:
-    """Poll the status as the coordinator does periodically."""
+    """Request a status refresh."""
     await setup_entry.runtime_data.status.async_refresh()
     await hass.async_block_till_done()
 
 
 def profile_requests(maro: FakeMaro) -> int:
     """Count the requests of the profile list."""
-    return maro.requests.count(("GET", "/api/profiles", f"Bearer {TOKEN}"))
+    return maro.requests.count(("GET", "/api/v1/profiles", f"Bearer {TOKEN}"))
 
 
-async def test_polling(
+async def test_manual_status_refresh(
     hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
 ) -> None:
-    """Follow the machine."""
+    """A manual refresh only requests the status."""
     runtime = setup_entry.runtime_data
-    assert runtime.status.update_interval == timedelta(seconds=10)
-    assert runtime.profiles.update_interval == timedelta(minutes=1)
+    assert runtime.status.update_interval is None
+    assert runtime.profiles.update_interval is None
 
     maro.status = "brewing"
     maro.active = None
     await refresh(hass, setup_entry)
     assert hass.states.get(STATUS).state == "brewing"
     assert hass.states.get(POWER).state == STATE_ON
-    # Polling the status does not fetch the profiles.
     assert profile_requests(maro) == 1
     assert hass.states.get(PROFILE).state == "Classic"
 
@@ -149,10 +132,10 @@ async def test_polling(
     assert hass.states.get(STATUS).state == "unknown"
 
 
-async def test_failed_polls_tolerated(
+async def test_failed_refreshes_tolerated(
     hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
 ) -> None:
-    """Keep the last state for a few failed polls, then go unavailable."""
+    """Keep the last state for a few failed refreshes, then go unavailable."""
     maro.status = "brewing"
     await refresh(hass, setup_entry)
     with patch.object(
@@ -160,29 +143,29 @@ async def test_failed_polls_tolerated(
         "get_status",
         side_effect=MaroConnectionError("Invalid status response"),
     ):
-        for _ in range(TOLERATED_FAILED_POLLS):
+        for _ in range(TOLERATED_FAILED_REFRESHES):
             await refresh(hass, setup_entry)
             assert hass.states.get(STATUS).state == "brewing"
         await refresh(hass, setup_entry)
         assert hass.states.get(STATUS).state == STATE_UNAVAILABLE
         assert hass.states.get(POWER).state == STATE_UNAVAILABLE
-    # The profiles stay as they were until they are polled again.
+    # The profiles stay as they were until they are refreshed again.
     assert hass.states.get(PROFILE).state != STATE_UNAVAILABLE
 
     await refresh(hass, setup_entry)
     assert hass.states.get(STATUS).state == "brewing"
 
 
-async def test_action_resets_failed_polls(
+async def test_action_resets_failed_refreshes(
     hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
 ) -> None:
-    """An answered action counts as a working poll."""
+    """An answered action counts as a working refresh."""
     with patch.object(
         setup_entry.runtime_data.client,
         "get_status",
         side_effect=MaroConnectionError("Invalid status response"),
     ):
-        for _ in range(TOLERATED_FAILED_POLLS):
+        for _ in range(TOLERATED_FAILED_REFRESHES):
             await refresh(hass, setup_entry)
         await hass.services.async_call(
             SWITCH_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: POWER}, blocking=True
@@ -202,9 +185,9 @@ async def test_offline(
     await refresh(hass, setup_entry)
     await maro.stop()
 
-    # More failed polls than tolerated for errors, but not yet for long.
-    for _ in range(TOLERATED_FAILED_POLLS + 2):
-        freezer.tick(OFFLINE_AFTER / (TOLERATED_FAILED_POLLS + 3))
+    # More failed refreshes than tolerated for errors, but not yet for long.
+    for _ in range(TOLERATED_FAILED_REFRESHES + 2):
+        freezer.tick(OFFLINE_AFTER / (TOLERATED_FAILED_REFRESHES + 3))
         await refresh(hass, setup_entry)
         assert hass.states.get(STATUS).state == "preheated"
         assert hass.states.get(POWER).state == STATE_ON
@@ -214,8 +197,8 @@ async def test_offline(
     assert hass.states.get(STATUS).state == "offline"
     assert hass.states.get(POWER).state == STATE_OFF
 
-    # Offline is a valid state, polling on does not make it unavailable.
-    for _ in range(TOLERATED_FAILED_POLLS + 1):
+    # Offline is a valid state, refreshing on does not make it unavailable.
+    for _ in range(TOLERATED_FAILED_REFRESHES + 1):
         freezer.tick(timedelta(minutes=10))
         await refresh(hass, setup_entry)
     assert hass.states.get(STATUS).state == "offline"
@@ -235,42 +218,30 @@ async def test_offline(
 async def test_profiles_paused_while_status_fails(
     hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
 ) -> None:
-    """Do not poll the profiles while polling the status fails."""
-
-    async def wait(delta: timedelta) -> None:
-        async_fire_time_changed(hass, dt_util.utcnow() + delta)
-        await hass.async_block_till_done(wait_background_tasks=True)
-
-    interval = setup_entry.runtime_data.profiles.update_interval
+    """Resume profiles with a single refresh when the status recovers."""
     await maro.stop()
     await refresh(hass, setup_entry)
 
-    for _ in range(3):
-        await wait(interval)
     await maro.start()
+    await setup_entry.runtime_data.profiles.async_refresh()
     assert profile_requests(maro) == 1
 
-    # The first working status poll fetches the profiles right away ...
     await refresh(hass, setup_entry)
     await hass.async_block_till_done(wait_background_tasks=True)
     assert profile_requests(maro) == 2
-
-    # ... and they are polled regularly again.
-    await wait(interval)
-    assert profile_requests(maro) == 3
 
 
 async def test_profiles_stay_unavailable_while_paused(
     hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
 ) -> None:
-    """Pausing does not bring back profiles whose last poll failed."""
+    """Pausing does not bring back profiles whose last refresh failed."""
     profiles = setup_entry.runtime_data.profiles
     with patch.object(
         setup_entry.runtime_data.client,
         "get_profiles",
         side_effect=MaroConnectionError("Invalid profiles response"),
     ):
-        for _ in range(TOLERATED_FAILED_POLLS + 1):
+        for _ in range(TOLERATED_FAILED_REFRESHES + 1):
             await profiles.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(PROFILE).state == STATE_UNAVAILABLE
@@ -300,7 +271,6 @@ async def test_offline_at_startup(
     assert hass.states.get(POWER).state == STATE_OFF
     # Its profiles are not known yet.
     assert hass.states.get(PROFILE).state == STATE_UNAVAILABLE
-    assert hass.states.get(RELOAD).state != STATE_UNAVAILABLE
 
     await maro.start()
     await refresh(hass, setup_entry=config_entry)
@@ -309,20 +279,15 @@ async def test_offline_at_startup(
     assert hass.states.get(PROFILE).state == "Classic"
 
 
-@pytest.mark.parametrize("profiles_interval", [0, 60])
 async def test_offline_at_startup_fetches_profiles(
     hass: HomeAssistant,
     maro: FakeMaro,
     maro_port: int,
     config_entry: MockConfigEntry,
-    profiles_interval: int,
 ) -> None:
-    """Fetch the profiles once the machine answers, even without polling them."""
+    """Fetch the profiles once the machine answers, ."""
     await maro.stop()
     config_entry.add_to_hass(hass)
-    hass.config_entries.async_update_entry(
-        config_entry, options={CONF_PROFILES_INTERVAL: profiles_interval}
-    )
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
     assert profile_requests(maro) == 0
@@ -371,8 +336,8 @@ async def test_action_not_found(
     with (
         patch.object(
             setup_entry.runtime_data.client,
-            "preheat",
-            side_effect=MaroNotFoundError("Not found: POST /api/action"),
+            "post_action",
+            side_effect=MaroNotFoundError("POST /api/v1/action: 404 Not Found", 404),
         ),
         pytest.raises(HomeAssistantError) as err,
     ):
@@ -380,6 +345,18 @@ async def test_action_not_found(
             SWITCH_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: POWER}, blocking=True
         )
     assert err.value.translation_key == "communication_error"
+
+
+async def test_action_unreachable(
+    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
+) -> None:
+    """Ask the user to try again when the machine does not answer an action."""
+    await maro.stop()
+    with pytest.raises(HomeAssistantError) as err:
+        await hass.services.async_call(
+            SWITCH_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: POWER}, blocking=True
+        )
+    assert err.value.translation_key == "machine_unreachable"
 
 
 async def test_select_profile(
@@ -506,10 +483,10 @@ async def test_select_unknown_profile(
     assert hass.states.get(PROFILE).attributes["options"] == ["Classic"]
 
 
-async def test_reload_profiles(
+async def test_update_profiles(
     hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
 ) -> None:
-    """Reload the profiles on demand, with the button or update_entity."""
+    """Reload the profiles on demand, with update_entity."""
     maro.profiles.append(
         {
             "id": "3/1/1",
@@ -520,8 +497,9 @@ async def test_reload_profiles(
         }
     )
     maro.active = "3/1/1"
+    await async_setup_component(hass, "homeassistant", {})
     await hass.services.async_call(
-        BUTTON_DOMAIN, SERVICE_PRESS, {ATTR_ENTITY_ID: RELOAD}, blocking=True
+        "homeassistant", "update_entity", {ATTR_ENTITY_ID: PROFILE}, blocking=True
     )
     assert profile_requests(maro) == 2
     assert hass.states.get(ROASTER).state == "ACME Roaster"
@@ -531,26 +509,6 @@ async def test_reload_profiles(
     ]
     assert hass.states.get(COFFEE).state == "Kenya AA"
     assert hass.states.get(PROFILE).state == "Slow"
-
-    maro.active = "1/2/3"
-    await async_setup_component(hass, "homeassistant", {})
-    await hass.services.async_call(
-        "homeassistant", "update_entity", {ATTR_ENTITY_ID: PROFILE}, blocking=True
-    )
-    assert profile_requests(maro) == 3
-    assert hass.states.get(PROFILE).state == "Classic"
-
-
-async def test_reload_profiles_unreachable(
-    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
-) -> None:
-    """Tell the user when reloading fails."""
-    await maro.stop()
-    with pytest.raises(HomeAssistantError) as err:
-        await hass.services.async_call(
-            BUTTON_DOMAIN, SERVICE_PRESS, {ATTR_ENTITY_ID: RELOAD}, blocking=True
-        )
-    assert err.value.translation_key == "communication_error"
 
 
 async def test_token_revoked(
@@ -695,9 +653,15 @@ async def test_multiple_machines(
     ports = {"192.0.2.1": maro.port, "192.0.2.2": other.port}
 
     def client(
-        session: ClientSession, host: str, token: str, context: SSLContext
+        host: str, token: str, *, session: ClientSession, ca_cert: str
     ) -> MaroClient:
-        return MaroClient(session, "127.0.0.1", token, context, port=ports[host])
+        return MaroClient(
+            "127.0.0.1",
+            token,
+            session=session,
+            ca_cert=ca_cert,
+            port=ports[host],
+        )
 
     first = MockConfigEntry(
         domain=DOMAIN,
@@ -741,7 +705,7 @@ async def test_setup_without_profiles(
     with patch.object(
         MaroClient,
         "get_profiles",
-        side_effect=MaroNotFoundError("Not found: GET /api/profiles"),
+        side_effect=MaroNotFoundError("GET /api/v1/profiles: 404 Not Found", 404),
     ):
         assert await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()
@@ -749,10 +713,10 @@ async def test_setup_without_profiles(
     assert hass.states.get(STATUS).state == "sleeping"
     assert hass.states.get(POWER).state == STATE_OFF
     assert hass.states.get(PROFILE).state == STATE_UNAVAILABLE
-    assert hass.states.get(RELOAD).state != STATE_UNAVAILABLE
 
+    await async_setup_component(hass, "homeassistant", {})
     await hass.services.async_call(
-        BUTTON_DOMAIN, SERVICE_PRESS, {ATTR_ENTITY_ID: RELOAD}, blocking=True
+        "homeassistant", "update_entity", {ATTR_ENTITY_ID: PROFILE}, blocking=True
     )
     assert hass.states.get(PROFILE).state == "Classic"
 
@@ -775,7 +739,23 @@ async def test_card(
         (ROASTER, "roaster"),
         (COFFEE, "coffee"),
         (PROFILE, "profile"),
-        (RELOAD, "reload_profiles"),
     ):
         assert registry.async_get(entity_id).translation_key == translation_key
         assert f'"{translation_key}"' in CARD_JS.read_text()
+
+
+async def test_reload_button_removed(
+    hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
+) -> None:
+    """The button of older versions is removed from the registry."""
+    registry = er.async_get(hass)
+    config_entry.add_to_hass(hass)
+    leftover = registry.async_get_or_create(
+        "button",
+        DOMAIN,
+        f"{config_entry.entry_id}_reload_profiles",
+        config_entry=config_entry,
+    )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert registry.async_get(leftover.entity_id) is None

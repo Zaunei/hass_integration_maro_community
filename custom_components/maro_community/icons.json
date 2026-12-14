@@ -1,10 +1,5 @@
 {
   "entity": {
-    "button": {
-      "reload_profiles": {
-        "default": "mdi:refresh"
-      }
-    },
     "select": {
       "roaster": {
         "default": "mdi:store"

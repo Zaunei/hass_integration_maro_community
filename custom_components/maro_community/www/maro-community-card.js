@@ -8,7 +8,6 @@ const ROWS = [
   ["select", "roaster"],
   ["select", "coffee"],
   ["select", "profile"],
-  ["button", "reload_profiles"],
 ];
 
 class MaroCommunityCard extends HTMLElement {

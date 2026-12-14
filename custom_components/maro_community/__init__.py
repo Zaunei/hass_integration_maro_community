@@ -5,27 +5,31 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 
+from maro_api import MaroClient, certificate_info
+
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig  # type: ignore[attr-defined]
 from homeassistant.const import CONF_HOST, CONF_TOKEN, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_validation as cv, issue_registry as ir
+from homeassistant.helpers import (
+    config_validation as cv,
+    entity_registry as er,
+    issue_registry as ir,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
-from .api import MaroClient
 from .const import CARD_URL, CONF_CERTIFICATE, DOMAIN
 from .coordinator import (
     MaroConfigEntry,
+    MaroEventStream,
     MaroProfilesCoordinator,
     MaroRuntimeData,
     MaroStatusCoordinator,
 )
-from .tls import certificate_info, create_ssl_context
 
 PLATFORMS: list[Platform] = [
-    Platform.BUTTON,
     Platform.SELECT,
     Platform.SENSOR,
     Platform.SWITCH,
@@ -53,21 +57,20 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> bool:
     """Set up a MARO espresso machine from a config entry."""
-    ssl_context = await hass.async_add_executor_job(
-        create_ssl_context, entry.data[CONF_CERTIFICATE]
-    )
     _async_check_certificate(hass, entry)
+    _async_remove_reload_button(hass, entry)
     client = MaroClient(
-        async_get_clientsession(hass),
         entry.data[CONF_HOST],
         entry.data[CONF_TOKEN],
-        ssl_context,
+        session=async_get_clientsession(hass),
+        ca_cert=entry.data[CONF_CERTIFICATE],
     )
     profiles = MaroProfilesCoordinator(hass, entry, client)
     status = MaroStatusCoordinator(hass, entry, client, profiles)
     await status.async_config_entry_first_refresh()
     await profiles.async_config_entry_first_refresh()
     entry.runtime_data = MaroRuntimeData(client, status, profiles)
+    MaroEventStream(hass, entry, client, status, profiles).async_start()
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
@@ -78,6 +81,15 @@ async def async_unload_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> boo
     if unloaded := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         ir.async_delete_issue(hass, DOMAIN, _certificate_issue_id(entry))
     return unloaded
+
+
+def _async_remove_reload_button(hass: HomeAssistant, entry: MaroConfigEntry) -> None:
+    """Remove the reload profiles button of older versions."""
+    registry = er.async_get(hass)
+    if entity_id := registry.async_get_entity_id(
+        "button", DOMAIN, f"{entry.entry_id}_reload_profiles"
+    ):
+        registry.async_remove(entity_id)
 
 
 def _certificate_issue_id(entry: MaroConfigEntry) -> str:

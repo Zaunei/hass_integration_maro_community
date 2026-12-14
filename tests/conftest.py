@@ -6,17 +6,17 @@ from collections.abc import AsyncGenerator, Generator
 from functools import partial
 from unittest.mock import MagicMock, patch
 
+from maro_api import MaroClient, async_fetch_certificate
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.maro_community.api import MaroClient
 from custom_components.maro_community.const import (
     CONF_CERTIFICATE,
     CONF_MODEL,
     DOMAIN,
     MODEL_1,
 )
-from custom_components.maro_community.tls import async_fetch_certificate
+from custom_components.maro_community.coordinator import MaroEventStream
 from homeassistant.const import CONF_HOST, CONF_TOKEN
 from homeassistant.core import HomeAssistant
 
@@ -84,6 +84,23 @@ def maro_port(maro: FakeMaro) -> Generator[int]:
         ),
     ):
         yield maro.port
+
+
+@pytest.fixture
+def follow_events() -> bool:
+    """Only stream tests need a live event stream."""
+    return False
+
+
+@pytest.fixture(autouse=True)
+def mock_event_stream(follow_events: bool) -> Generator[None]:
+    """Let non-stream tests drive refreshes explicitly."""
+    if follow_events:
+        yield
+        return
+
+    with patch.object(MaroEventStream, "async_start"):
+        yield
 
 
 @pytest.fixture

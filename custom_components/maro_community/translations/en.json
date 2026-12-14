@@ -1,5 +1,6 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
         "title": "Connect to your MARO espresso machine",
@@ -55,33 +56,14 @@
       "certificate_changed": "This certificate differs from the one trusted before. Only continue if you expect that, e.g. after a firmware update or a reset of the machine."
     },
     "abort": {
+      "cannot_connect": "Failed to connect to the machine. Check that it is switched on.",
+      "not_maro_device": "The discovered device is not a supported MARO machine.",
       "already_configured": "This machine is already configured.",
       "reauth_successful": "Reconnected successfully.",
       "reconfigure_successful": "Reconfigured successfully."
     }
   },
-  "options": {
-    "step": {
-      "init": {
-        "title": "Polling",
-        "description": "How often Home Assistant asks the machine, in seconds. 0 turns polling off.\n\nYour own heating and profile changes always show up immediately. Without polling, the status only updates via `homeassistant.update_entity`, and the profiles only via the *Reload profiles* button or `homeassistant.update_entity`.",
-        "data": {
-          "status_interval": "Status interval",
-          "profiles_interval": "Profile interval"
-        },
-        "data_description": {
-          "status_interval": "Status and heating. Default: 10 seconds.",
-          "profiles_interval": "The brew profiles. Default: 60 seconds. With 0, they only reload on demand."
-        }
-      }
-    }
-  },
   "entity": {
-    "button": {
-      "reload_profiles": {
-        "name": "Reload profiles"
-      }
-    },
     "select": {
       "roaster": {
         "name": "Roaster"
@@ -165,14 +147,20 @@
     "machine_offline": {
       "message": "The machine is offline. Switch it on and try again."
     },
+    "machine_unreachable": {
+      "message": "The machine did not answer. Check that it is switched on and has a good Wi-Fi connection, then try again."
+    },
     "profile_not_found": {
       "message": "The machine does not know this brew profile anymore."
     },
     "profiles_paused": {
-      "message": "The profiles are not polled while the machine does not answer."
+      "message": "Profiles cannot be refreshed while the machine is not responding."
     },
     "reauth_required": {
       "message": "The machine no longer accepts the API token or certificate. Reconnect it in the integration settings."
+    },
+    "stream_refused": {
+      "message": "The machine refuses the event stream, so its state is not known."
     }
   },
   "issues": {
@@ -183,6 +171,10 @@
     "certificate_expired": {
       "title": "The certificate of {name} has expired",
       "description": "The certificate Home Assistant trusts for {name} expired on {date}, so the machine cannot be reached anymore. The machine's certificate can only be renewed by a firmware update. Home Assistant then asks you to reconnect the integration."
+    },
+    "stream_refused": {
+      "title": "{name} refuses the event stream",
+      "description": "{name} refuses the event stream that Home Assistant uses to follow it: {error}\n\nUntil it accepts the stream, its entities are unavailable. Home Assistant tries again every minute. Make sure the machine runs firmware 2.2.1 or newer."
     }
   }
 }

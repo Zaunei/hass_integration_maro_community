@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+import json
 from pathlib import Path
 import ssl
 import tempfile
@@ -74,20 +75,19 @@ class FakeMaro:
         ]
     )
     requests: list[tuple[str, str, str | None]] = field(default_factory=list)
-    redirects: dict[str, str] = field(default_factory=dict)
     port: int = 0
     _runner: web.AppRunner | None = None
+    _streams: list[asyncio.Queue[bytes | None]] = field(default_factory=list)
 
     async def start(self) -> None:
         """Start serving on a free port of 127.0.0.1."""
         _ignore_rejected_handshakes(asyncio.get_running_loop())
         app = web.Application(middlewares=[self._auth])
-        app.router.add_get("/api/status", self._get_status)
-        app.router.add_post("/api/action", self._post_action)
-        app.router.add_get("/api/profiles", self._get_profiles)
-        app.router.add_post("/api/profiles", self._post_profiles)
-        app.router.add_get("/api/v2/status", self._get_status)
-        app.router.add_post("/api/v2/action", self._post_action)
+        app.router.add_get("/api/v1/status", self._get_status)
+        app.router.add_post("/api/v1/action", self._post_action)
+        app.router.add_get("/api/v1/profiles", self._get_profiles)
+        app.router.add_post("/api/v1/profiles", self._post_profiles)
+        app.router.add_get("/api/v1/events", self._get_events)
 
         self._runner = web.AppRunner(app)
         await self._runner.setup()
@@ -105,7 +105,9 @@ class FakeMaro:
         await self.start()
 
     async def stop(self) -> None:
-        """Stop serving."""
+        """Stop serving, closing the event streams."""
+        for stream in self._streams:
+            stream.put_nowait(None)
         if self._runner:
             await self._runner.cleanup()
             self._runner = None
@@ -117,15 +119,57 @@ class FakeMaro:
         )
         if request.headers.get("Authorization") != f"Bearer {TOKEN}":
             raise web.HTTPUnauthorized
-        if request.path in self.redirects:
-            raise web.HTTPTemporaryRedirect(self.redirects[request.path])
         return await handler(request)
 
+    def set_status(self, status: str) -> None:
+        """Change the status, as the machine does on its own."""
+        self.status = status
+        self._push("status")
+
+    def set_profiles(
+        self, active: str | None, profiles: list[dict[str, Any]] | None = None
+    ) -> None:
+        """Change the profiles, as on the machine's screen."""
+        self.active = active
+        if profiles is not None:
+            self.profiles = profiles
+        self._push("profiles")
+
+    def _status_body(self) -> dict[str, Any]:
+        return {"status": self.status, "update": None}
+
+    def _profiles_body(self) -> dict[str, Any]:
+        return {"active": self.active, "profiles": self.profiles}
+
+    def _status(self) -> web.Response:
+        return web.json_response(self._status_body())
+
     def _profiles(self) -> web.Response:
-        return web.json_response({"active": self.active, "profiles": self.profiles})
+        return web.json_response(self._profiles_body())
+
+    def _event(self, event: str) -> bytes:
+        body = self._status_body() if event == "status" else self._profiles_body()
+        return f"event: {event}\ndata: {json.dumps(body)}\n\n".encode()
+
+    def _push(self, event: str) -> None:
+        for stream in self._streams:
+            stream.put_nowait(self._event(event))
+
+    async def _get_events(self, request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        stream: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._streams.append(stream)
+        try:
+            await response.write(self._event("status") + self._event("profiles"))
+            while (message := await stream.get()) is not None:
+                await response.write(message)
+        finally:
+            self._streams.remove(stream)
+        return response
 
     async def _get_status(self, request: web.Request) -> web.Response:
-        return web.json_response({"status": self.status})
+        return self._status()
 
     async def _post_action(self, request: web.Request) -> web.Response:
         body = await request.json()
@@ -137,7 +181,8 @@ class FakeMaro:
             self.status = "preheating"
         elif body["action"] == "sleep":
             self.status = "sleeping"
-        return web.json_response({"status": self.status})
+        self._push("status")
+        return self._status()
 
     async def _get_profiles(self, request: web.Request) -> web.Response:
         return self._profiles()
@@ -151,4 +196,5 @@ class FakeMaro:
         if body["active"] not in {p["id"] for p in self.profiles}:
             raise web.HTTPNotFound
         self.active = body["active"]
+        self._push("profiles")
         return self._profiles()

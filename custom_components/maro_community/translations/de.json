@@ -1,5 +1,6 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
         "title": "Mit deiner MARO-Espressomaschine verbinden",
@@ -55,33 +56,14 @@
       "certificate_changed": "Dieses Zertifikat unterscheidet sich vom bisher vertrauten. Fahre nur fort, wenn du das erwartest, z. B. nach einem Firmware-Update oder einem Zurücksetzen der Maschine."
     },
     "abort": {
+      "cannot_connect": "Verbindung zur Maschine fehlgeschlagen. Prüfe, ob sie eingeschaltet ist.",
+      "not_maro_device": "Das gefundene Gerät ist keine unterstützte MARO-Maschine.",
       "already_configured": "Diese Maschine ist bereits eingerichtet.",
       "reauth_successful": "Erfolgreich neu verbunden.",
       "reconfigure_successful": "Erfolgreich neu konfiguriert."
     }
   },
-  "options": {
-    "step": {
-      "init": {
-        "title": "Abfrage",
-        "description": "Wie oft Home Assistant die Maschine abfragt, in Sekunden. 0 schaltet die Abfrage ab.\n\nEigene Heizungs- und Profiländerungen erscheinen immer sofort. Ohne Abfrage aktualisiert sich der Status nur über `homeassistant.update_entity`, die Profile nur über die Taste *Profile neu laden* oder `homeassistant.update_entity`.",
-        "data": {
-          "status_interval": "Status-Intervall",
-          "profiles_interval": "Profil-Intervall"
-        },
-        "data_description": {
-          "status_interval": "Status und Heizung. Standard: 10 Sekunden.",
-          "profiles_interval": "Die Brühprofile. Standard: 60 Sekunden. Mit 0 werden sie nur auf Wunsch neu geladen."
-        }
-      }
-    }
-  },
   "entity": {
-    "button": {
-      "reload_profiles": {
-        "name": "Profile neu laden"
-      }
-    },
     "select": {
       "roaster": {
         "name": "Rösterei"
@@ -165,14 +147,20 @@
     "machine_offline": {
       "message": "Die Maschine ist offline. Schalte sie ein und versuche es erneut."
     },
+    "machine_unreachable": {
+      "message": "Die Maschine hat nicht geantwortet. Prüfe, ob sie eingeschaltet ist und eine gute WLAN-Verbindung hat, und versuche es erneut."
+    },
     "profile_not_found": {
       "message": "Die Maschine kennt dieses Brühprofil nicht mehr."
     },
     "profiles_paused": {
-      "message": "Die Profile werden nicht abgefragt, solange die Maschine nicht antwortet."
+      "message": "Die Profile können nicht aktualisiert werden, solange die Maschine nicht antwortet."
     },
     "reauth_required": {
       "message": "Die Maschine akzeptiert den API-Token oder das Zertifikat nicht mehr. Verbinde sie in den Integrationseinstellungen neu."
+    },
+    "stream_refused": {
+      "message": "Die Maschine verweigert den Ereignisstream, ihr Zustand ist daher nicht bekannt."
     }
   },
   "issues": {
@@ -183,6 +171,10 @@
     "certificate_expired": {
       "title": "Das Zertifikat von {name} ist abgelaufen",
       "description": "Das Zertifikat, dem Home Assistant bei {name} vertraut, ist am {date} abgelaufen, die Maschine ist daher nicht mehr erreichbar. Das Zertifikat der Maschine lässt sich nur durch ein Firmware-Update erneuern. Danach bittet Home Assistant dich, die Integration neu zu verbinden."
+    },
+    "stream_refused": {
+      "title": "{name} verweigert den Ereignisstream",
+      "description": "{name} verweigert den Ereignisstream, über den Home Assistant ihr folgt: {error}\n\nBis sie ihn akzeptiert, sind ihre Entitäten nicht verfügbar. Home Assistant versucht es jede Minute erneut. Stelle sicher, dass die Maschine Firmware 2.2.1 oder neuer verwendet."
     }
   }
 }

@@ -5,18 +5,20 @@ from __future__ import annotations
 from collections.abc import Awaitable
 from typing import Any
 
+from maro_api import (
+    MaroAuthError,
+    MaroBusyError,
+    MaroCertificateError,
+    MaroError,
+    MaroUnreachableError,
+)
+
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_MODEL, DEFAULT_MODEL, DOMAIN, MANUFACTURER, MODELS
 from .coordinator import MaroCoordinator
-from .exceptions import (
-    MaroAuthError,
-    MaroBusyError,
-    MaroCertificateError,
-    MaroError,
-)
 
 
 class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):
@@ -50,6 +52,12 @@ class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):
             self.coordinator.config_entry.async_start_reauth(self.hass)
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="reauth_required"
+            ) from err
+        except MaroUnreachableError as err:
+            # May be a weak Wi-Fi rather than a switched off machine, so the
+            # status is left alone and the user is only asked to try again.
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="machine_unreachable"
             ) from err
         except MaroError as err:
             raise HomeAssistantError(

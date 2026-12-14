@@ -2,26 +2,30 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from collections.abc import Generator
+from ipaddress import ip_address
+import json
+from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
+from maro_api import SERVICE_TYPE, MaroConnectionError, certificate_info
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.maro_community import config_flow
 from custom_components.maro_community.config_flow import _normalize_host
 from custom_components.maro_community.const import (
     CONF_CERTIFICATE,
     CONF_MODEL,
-    CONF_PROFILES_INTERVAL,
-    CONF_STATUS_INTERVAL,
     DOMAIN,
     MODEL_1,
 )
-from custom_components.maro_community.tls import certificate_info
-from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
+from homeassistant.config_entries import SOURCE_USER, SOURCE_ZEROCONF, ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_TOKEN
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType, InvalidData
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .certs import ServerCertificate, create_server_certificate
 from .fake_maro import TOKEN, FakeMaro
@@ -75,14 +79,11 @@ async def test_user_flow(hass: HomeAssistant, maro: FakeMaro, maro_port: int) ->
 async def test_user_flow_known_certificate(
     hass: HomeAssistant, maro: FakeMaro, maro_port: int
 ) -> None:
-    """Skip the confirmation of the built-in certificate."""
+    """Skip confirmation for a certificate signed by the trusted root."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
     )
-    with patch(
-        "custom_components.maro_community.tls.KNOWN_CERTIFICATES",
-        (maro.certificate.cert_pem,),
-    ):
+    with patch("custom_components.maro_community.tls.ROOT_CA", maro.certificate.ca_pem):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_HOST: "127.0.0.1"}
         )
@@ -352,6 +353,7 @@ async def test_reconfigure_keeps_token(
     assert result["reason"] == "reconfigure_successful"
     assert config_entry.data[CONF_HOST] == "127.0.0.1"
     assert config_entry.data[CONF_TOKEN] == TOKEN
+    await hass.async_block_till_done()
 
 
 async def test_reconfigure_loaded_entry(
@@ -378,72 +380,6 @@ async def test_reconfigure_loaded_entry(
     assert config_entry.state is ConfigEntryState.LOADED
     assert config_entry.runtime_data is not runtime
     assert "update listener" not in caplog.text
-
-
-async def test_options_change_intervals(
-    hass: HomeAssistant,
-    maro: FakeMaro,
-    maro_port: int,
-    config_entry: MockConfigEntry,
-) -> None:
-    """Change the polling intervals; the entry reloads with them."""
-    config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
-    runtime = config_entry.runtime_data
-    assert runtime.status.update_interval == timedelta(seconds=10)
-    assert runtime.profiles.update_interval == timedelta(minutes=1)
-
-    result = await hass.config_entries.options.async_init(config_entry.entry_id)
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "init"
-
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {CONF_STATUS_INTERVAL: 0, CONF_PROFILES_INTERVAL: 86400},
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    await hass.async_block_till_done()
-    assert config_entry.options == {
-        CONF_STATUS_INTERVAL: 0,
-        CONF_PROFILES_INTERVAL: 86400,
-    }
-    assert config_entry.state is ConfigEntryState.LOADED
-    runtime = config_entry.runtime_data
-    assert runtime.status.update_interval is None
-    assert runtime.profiles.update_interval == timedelta(days=1)
-    # No poll is pending for the status anymore, one is for the profiles.
-    assert runtime.status._unsub_refresh is None
-    assert runtime.profiles._unsub_refresh is not None
-
-    # The form shows the current values next time.
-    result = await hass.config_entries.options.async_init(config_entry.entry_id)
-    schema = result["data_schema"].schema
-    suggested = {str(key): key.description["suggested_value"] for key in schema}
-    assert suggested == {CONF_STATUS_INTERVAL: 0, CONF_PROFILES_INTERVAL: 86400}
-
-
-async def test_options_reject_negative(
-    hass: HomeAssistant,
-    maro: FakeMaro,
-    maro_port: int,
-    config_entry: MockConfigEntry,
-) -> None:
-    """Refuse negative intervals."""
-    config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
-
-    result = await hass.config_entries.options.async_init(config_entry.entry_id)
-    schema = result["data_schema"].schema
-    suggested = {str(key): key.description["suggested_value"] for key in schema}
-    assert suggested == {CONF_STATUS_INTERVAL: 10, CONF_PROFILES_INTERVAL: 60}
-
-    with pytest.raises(InvalidData):
-        await hass.config_entries.options.async_configure(
-            result["flow_id"],
-            {CONF_STATUS_INTERVAL: -1, CONF_PROFILES_INTERVAL: 0},
-        )
 
 
 async def test_reauth_empty_token(
@@ -527,3 +463,167 @@ async def test_user_flow_invalid_host(hass: HomeAssistant) -> None:
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "user"
     assert result["errors"] == {CONF_HOST: "invalid_host"}
+
+
+PEM_PLACEHOLDER = "pem"
+
+
+@pytest.fixture
+def unreachable_hostname() -> Generator[None]:
+    """Make the announced host name fail while addresses keep working."""
+    real = config_flow.async_fetch_certificate
+
+    async def fetch(host: str, *args: Any, **kwargs: Any) -> str:
+        if host.endswith(".local"):
+            raise MaroConnectionError("unresolvable")
+        return await real(host, *args, **kwargs)
+
+    with patch.object(config_flow, "async_fetch_certificate", fetch):
+        yield
+
+
+def _zeroconf_info(
+    host: str = "127.0.0.1",
+    hostname: str = "maro-1234.local.",
+    name: str = "maro-1234._maro._tcp.local.",
+    properties: dict[str, str] | None = None,
+) -> ZeroconfServiceInfo:
+    return ZeroconfServiceInfo(
+        ip_address=ip_address(host),
+        ip_addresses=[ip_address(host)],
+        port=443,
+        hostname=hostname,
+        type="_maro._tcp.local.",
+        name=name,
+        properties={"model": "mm1"} if properties is None else properties,
+    )
+
+
+async def test_zeroconf_flow(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    maro_port: int,
+    unreachable_hostname: None,
+) -> None:
+    """Set up a discovered machine; the id of the announcement is the unique id."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_zeroconf_info()
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "certificate"
+    assert result["description_placeholders"][CONF_HOST] == "127.0.0.1"
+    # Nothing, in particular no token, was sent before the confirmation.
+    assert maro.requests == []
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TOKEN: TOKEN}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_HOST] == "127.0.0.1"
+    assert result["result"].unique_id == "maro-1234"
+
+
+async def test_zeroconf_prefers_hostname(
+    hass: HomeAssistant, certificate: ServerCertificate
+) -> None:
+    """Use the announced host name; the address is only a fallback."""
+    with (
+        patch(
+            "custom_components.maro_community.config_flow.async_fetch_certificate",
+            return_value=certificate.cert_pem,
+        ) as fetch,
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_zeroconf_info()
+        )
+    fetch.assert_awaited_once_with("maro-1234.local")
+    assert result["step_id"] == "certificate"
+    assert result["description_placeholders"][CONF_HOST] == "maro-1234.local"
+
+
+async def test_zeroconf_falls_back_to_address(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    maro_port: int,
+    unreachable_hostname: None,
+) -> None:
+    """Use the address when the host name cannot be reached."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_zeroconf_info()
+    )
+    assert result["step_id"] == "certificate"
+    assert result["description_placeholders"][CONF_HOST] == "127.0.0.1"
+
+
+async def test_zeroconf_unknown_service(hass: HomeAssistant) -> None:
+    """Ignore an announcement that is not a MARO machine."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_ZEROCONF},
+        data=_zeroconf_info(properties={}),
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "not_maro_device"
+
+
+async def test_zeroconf_cannot_connect(hass: HomeAssistant) -> None:
+    """Abort when the announced machine does not answer."""
+    with patch(
+        "custom_components.maro_community.config_flow.async_fetch_certificate",
+        side_effect=MaroConnectionError("down"),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": SOURCE_ZEROCONF},
+            data=_zeroconf_info("192.0.2.1"),
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "cannot_connect"
+
+
+async def test_zeroconf_already_configured_by_host(
+    hass: HomeAssistant, config_entry: MockConfigEntry
+) -> None:
+    """Ignore a machine that was entered by hand."""
+    config_entry.add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_zeroconf_info()
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
+async def test_zeroconf_updates_host(
+    hass: HomeAssistant, config_entry: MockConfigEntry
+) -> None:
+    """Follow a discovered machine to its new address."""
+    config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(config_entry, unique_id="maro-1234")
+    with (
+        patch("custom_components.maro_community.async_setup_entry", return_value=True),
+        patch(
+            "custom_components.maro_community.config_flow.async_fetch_certificate",
+            return_value=PEM_PLACEHOLDER,
+        ),
+        patch("custom_components.maro_community.config_flow.certificate_info"),
+        patch("custom_components.maro_community.config_flow.validate_certificate"),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": SOURCE_ZEROCONF},
+            data=_zeroconf_info("192.0.2.7"),
+        )
+        await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert config_entry.data[CONF_HOST] == "maro-1234.local"
+
+
+def test_zeroconf_manifest_matches_library() -> None:
+    """Announce the service type the library browses for."""
+    manifest = json.loads(
+        (
+            Path(__file__).parents[1] / "custom_components/maro_community/manifest.json"
+        ).read_text()
+    )
+    assert manifest["zeroconf"] == [SERVICE_TYPE]

@@ -15,9 +15,10 @@
 > "MARO" and "Model 1" are trademarks of their respective owners and are used only to describe what this integration works with.
 
 Community Home Assistant integration for **MARO** espresso machines (**Model 1**).
-It uses the machine's local REST API, with no cloud involved, and verifies the machine's TLS certificate on every connection.
+It uses the machine's local REST API, with no cloud involved, and verifies the trusted TLS certificate on every connection.
+The machine pushes changes to Home Assistant through server-sent events (SSE).
 
-It requires machine firmware **2.2.0 or newer**.
+It requires machine firmware **2.2.1 or newer**.
 Older firmware versions are not supported.
 
 The integration uses the domain `maro_community`, so it can run alongside a possible official integration.
@@ -32,7 +33,6 @@ You can add several machines; each one becomes its own device.
 | Roaster | Select | Narrows the coffees below to the ones of this roaster. |
 | Coffee | Select | Narrows the profiles below to the ones of this coffee. |
 | Brew profile | Select | The profile the next shot brews with. Attributes show its coffee, roaster and mode. |
-| Reload profiles | Button | Reloads the brew profiles from the machine. |
 
 The three selects work together: **Roaster** lists all roasters, **Coffee** only the coffees of the selected roaster, and **Brew profile** only the profiles of the selected coffee.
 Only picking a brew profile talks to the machine.
@@ -162,7 +162,7 @@ If **MARO Community** does not show up under *Add integration* afterwards, reloa
    You find it in *SYSTEM DATA → SYSTEM INFO → API Token*, together with the token.
    Enter only the address, without `http://`, `https://`, a port or a path.
 4. Home Assistant checks the machine's certificate.
-   If it is the certificate built into the integration, it asks for the token right away: enter it and you are done.
+   If the MARO Root CA signed the certificate, Home Assistant asks for the token right away.
    Otherwise it shows the certificate (subject, issuer, validity and SHA-256 fingerprint).
 5. To trust the certificate, enter the API token and submit.
    Cancel if you do not want to trust it.
@@ -174,7 +174,7 @@ Rename the device to get nicer entity IDs.
 ## Dashboard Card
 
 The device page sorts the entities alphabetically, so it lists *Brew profile* and *Coffee* before *Roaster*.
-The integration ships a card that shows them in the order you browse them: status, heating, then roaster, coffee and brew profile, and the reload button.
+The integration ships a card that shows them in the order you browse them: status, heating, then roaster, coffee and brew profile.
 
 1. Restart Home Assistant after installing or updating, and reload the page without the cache (Ctrl+Shift+R or Cmd+Shift+R).
 2. Open *Edit dashboard → Add card*, switch to *By card* and choose **MARO Community**.
@@ -194,37 +194,36 @@ device_id: <the device ID>
 title: Maro Model 1 # optional, defaults to the device name
 ```
 
-## Polling
+## Updates
 
-By default, the integration polls the machine like this:
+The integration uses the machine's event stream (SSE) for status and brew profile updates. No configuration is needed.
+Changes show up immediately, including ones made on the machine's touchscreen, e.g. picking or editing a profile.
+For heating and profile changes made in Home Assistant, the machine also returns the new state directly.
 
-| What | Default | Entities |
-| --- | --- | --- |
-| Status | every 10 seconds | Status, Heating |
-| Brew profiles | every 60 seconds | Roaster, Coffee, Brew profile |
+**When the connection is lost**, Home Assistant reconnects on its own, with growing pauses of up to a minute.
+After reconnecting, the machine sends its current state, so no change is missed.
+Meanwhile the entities keep their last state.
 
-- **Brew profiles** are polled less often, because they rarely change.
-- **Selecting a profile** in Home Assistant updates the list right away, because the machine answers with the updated profiles.
-- **After editing profiles** or picking one on the machine's touchscreen, press **Reload profiles** or call `homeassistant.update_entity` on one of the selects to see the change before the next poll.
-
-**When a poll fails:**
-
-- **The machine does not answer at all**, e.g. because it is switched off at the power switch: the entities keep their last state.
-  After 2 minutes without an answer, the status becomes **Offline**.
+- **The machine does not answer at all**, e.g. because it is switched off at the power switch: after 2 minutes, the status becomes **Offline**.
   That is a normal state, not an error, so the entities stay available.
-  As soon as the machine answers again, the status follows it.
-- **The machine is switched off when Home Assistant starts**: the status is **Offline** right away.
-  The brew profile is unavailable until the machine answers for the first time.
-- **The machine answers, but with an error**: the entities keep their last state for 3 failed polls in a row.
-  Only if the next poll fails as well do they become unavailable.
-- **In both cases**, the brew profiles are not polled while the status poll fails.
-  They keep their last state, or stay unavailable if their last poll failed, and are fetched again right after the next successful status poll.
-  *Reload profiles* still asks the machine at any time.
+  As soon as the machine is back, the status follows it.
+- **The machine answers, but with an error**: after 2 minutes, the entities become unavailable, until the connection works again.
+- **The machine rejects the token or presents another certificate**: Home Assistant asks you to re-authenticate.
+- **The machine refuses the event stream**: the entities become unavailable, a repair issue shows up under *Settings → Repairs*, and Home Assistant retries the stream every minute.
+  Both go away as soon as the machine accepts the stream again.
+  Meanwhile, a machine that gets switched off stays unavailable rather than becoming **Offline**.
+  A machine that only asks to wait (*408 Request Timeout* or *429 Too Many Requests*) counts as a lost connection instead.
 
-**Changing the intervals:** go to *Settings → Devices & services → MARO Community → ⚙ Configure*.
-Both intervals are in seconds and have no upper limit.
-`0` turns that poll off.
-Saving reloads the integration, so the changes apply right away, without restarting Home Assistant.
+### Refreshing on demand
+
+`homeassistant.update_entity` asks the machine directly, e.g. to check that it still answers.
+If it answers with an error, the entities keep their last state for 3 failed refreshes in a row, then become unavailable.
+While the machine refuses the event stream, refreshing does not bring the entities back.
+
+### Machine switched off when Home Assistant starts
+
+The status is **Offline** right away. Home Assistant checks for recovery every 10 seconds until the machine responds.
+The brew profile is unavailable until the machine answers for the first time.
 
 ## Changing the address or the token
 
@@ -318,7 +317,6 @@ Use the entities above with the standard ones, e.g. `switch.turn_on` and `select
 ## Known limitations
 
 - Profiles cannot be created or edited from Home Assistant, only selected.
-- Changes made on the machine show up with the next poll, see [Polling](#polling).
 - A machine that is switched off at the power switch shows as **Offline** after 2 minutes.
 
 ## Troubleshooting
@@ -326,8 +324,9 @@ Use the entities above with the standard ones, e.g. `switch.turn_on` and `select
 - **Cannot connect:** make sure the machine is switched on and reachable from Home Assistant, and enter only the address, without `http://` or a port.
 - **The machine rejected the API token:** copy it again from *SYSTEM DATA → SYSTEM INFO → API Token*.
 - **The certificate changed:** this happens after a firmware update or a reset. Home Assistant asks you to re-authenticate; only confirm if you expect it, and compare the fingerprint as described in [Debug](#debug).
-- **Entities are unavailable:** see [Polling](#polling) for when that happens.
-- **Debug logs:** add `custom_components.maro_community: debug` under `logger:` in `configuration.yaml`, or enable debug logging on the integration page. You can download diagnostics from the device page.
+- **Entities are unavailable:** see [Updates](#updates) for when that happens.
+- **The machine refuses the event stream:** a repair issue says so. Check that the machine runs firmware 2.2.1 or newer; Home Assistant retries every minute, see [Updates](#updates).
+- **Debug logs:** add `custom_components.maro_community: debug` and `maro_api: debug` under `logger:` in `configuration.yaml`, or enable debug logging on the integration page, which covers both. You can download diagnostics from the device page.
 
 ## Removing the integration
 
@@ -366,7 +365,10 @@ The CI also runs the tests against the oldest supported Home Assistant, from `ha
 Locally this is optional, e.g. before a release: `mise run setup-min` and `mise run test-min`.
 Renovate keeps `requirements_test.txt`, the GitHub Actions and the mise tools up to date; `requirements_test_min.txt` and the Python versions stay pinned on purpose.
 
-The tests run against a fake machine served over real TLS.
+The communication with the machine lives in the [`maro-api`](https://github.com/MARO-COFFEE/maro-python-api) library: client, models, errors, certificate fetching and the event stream.
+The integration only adds Home Assistant's parts on top.
+
+The tests run against a fake machine served over real TLS, including its event stream.
 It has a certificate for `maro-api`, signed by a CA it doesn't send, just like the real machine.
 This way they cover the certificate pinning end to end.
 

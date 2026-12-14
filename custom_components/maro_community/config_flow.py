@@ -1,6 +1,6 @@
 """Config flow for the MARO Community integration.
 
-The machine's certificate is fetched first. Unless it is the built-in one, it is
+The machine's certificate is fetched first. Unless signed by MARO, it is
 shown to the user. Only after the user confirmed it, the API token is sent, over
 a connection that trusts nothing but that certificate.
 """
@@ -13,82 +13,53 @@ from ipaddress import ip_address
 import re
 from typing import Any
 
+from maro_api import (
+    MaroAuthError,
+    MaroCertificateError,
+    MaroClient,
+    MaroConnectionError,
+    MaroError,
+    async_fetch_certificate,
+    certificate_info,
+    parse_service,
+)
 import voluptuous as vol
 
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
     SOURCE_RECONFIGURE,
-    ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_HOST, CONF_TOKEN
-from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
-    NumberSelector,
-    NumberSelectorConfig,
-    NumberSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
 )
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
-from .api import MaroClient
 from .const import (
     CONF_CERTIFICATE,
     CONF_MODEL,
-    CONF_PROFILES_INTERVAL,
-    CONF_STATUS_INTERVAL,
     DEFAULT_MODEL,
-    DEFAULT_PROFILES_INTERVAL,
-    DEFAULT_STATUS_INTERVAL,
     DOMAIN,
     LOGGER,
     MANUFACTURER,
     MODELS,
 )
-from .exceptions import (
-    MaroAuthError,
-    MaroCertificateError,
-    MaroConnectionError,
-    MaroError,
-)
-from .tls import (
-    async_fetch_certificate,
-    certificate_info,
-    create_ssl_context,
-    is_known_certificate,
-    validate_certificate,
-)
+from .tls import is_known_certificate, validate_certificate
 
 _HOSTNAME_RE = re.compile(r"(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))*")
 HOST_SCHEMA = vol.Schema({vol.Required(CONF_HOST): str})
 TOKEN_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
-INTERVAL_SELECTOR = NumberSelector(
-    NumberSelectorConfig(
-        min=0, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="s"
-    )
-)
-OPTIONS_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_STATUS_INTERVAL): INTERVAL_SELECTOR,
-        vol.Required(CONF_PROFILES_INTERVAL): INTERVAL_SELECTOR,
-    }
-)
 
 
 class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
     """Set up a MARO espresso machine."""
 
     VERSION = 1
-
-    @staticmethod
-    @callback
-    def async_get_options_flow(config_entry: ConfigEntry) -> MaroOptionsFlow:
-        """Return the options flow."""
-        return MaroOptionsFlow()
 
     def __init__(self) -> None:
         """Initialize the flow."""
@@ -111,6 +82,42 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
                     return await self._async_step_trust()
 
         return self._async_show_host_form("user", user_input, errors)
+
+    async def async_step_zeroconf(
+        self, discovery_info: ZeroconfServiceInfo
+    ) -> ConfigFlowResult:
+        """Offer a machine announced in the network."""
+        machine = parse_service(
+            discovery_info.name,
+            discovery_info.properties,
+            discovery_info.host,
+            discovery_info.port or 0,
+        )
+        if machine is None:
+            return self.async_abort(reason="not_maro_device")
+
+        hostname = discovery_info.hostname.rstrip(".")
+        candidates = [hostname, machine.host] if hostname else [machine.host]
+
+        await self.async_set_unique_id(machine.id)
+        if (
+            entry := self.hass.config_entries.async_entry_for_domain_unique_id(
+                self.handler, machine.id
+            )
+        ) and entry.data.get(CONF_HOST) in candidates:
+            return self.async_abort(reason="already_configured")
+        for candidate in candidates:
+            self._async_abort_entries_match({CONF_HOST: candidate})
+        errors: dict[str, str] = {}
+        for candidate in candidates:
+            if not (errors := await self._async_fetch_certificate(candidate)):
+                break
+        if errors:
+            return self.async_abort(reason="cannot_connect")
+        self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
+
+        self.context["title_placeholders"] = {"name": machine.id}
+        return await self._async_step_trust()
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
@@ -177,7 +184,7 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         return self._async_show_host_form(step_id, {CONF_HOST: self._host}, errors)
 
     async def _async_step_trust(self) -> ConfigFlowResult:
-        """Skip the confirmation of the built-in certificate."""
+        """Skip confirmation for certificates signed by MARO."""
         assert self._certificate is not None
         if is_known_certificate(self._certificate):
             return await self.async_step_token()
@@ -186,7 +193,7 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_token(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Ask for the API token; the machine presents the built-in certificate."""
+        """Ask for the API token for a machine with a MARO certificate."""
         return await self._async_step_credentials("token", user_input)
 
     async def async_step_certificate(
@@ -289,11 +296,11 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         self, host: str, token: str, certificate: str
     ) -> dict[str, str]:
         """Check the token over a connection trusting only the certificate."""
-        ssl_context = await self.hass.async_add_executor_job(
-            create_ssl_context, certificate
-        )
         client = MaroClient(
-            async_get_clientsession(self.hass), host, token, ssl_context
+            host,
+            token,
+            session=async_get_clientsession(self.hass),
+            ca_cert=certificate,
         )
         try:
             await client.get_status()
@@ -306,31 +313,6 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
             LOGGER.debug("Cannot connect to %s: %s", host, err)
             return {"base": "cannot_connect"}
         return {}
-
-
-class MaroOptionsFlow(OptionsFlowWithReload):
-    """Change the polling intervals; the entry reloads with them."""
-
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Ask for the polling intervals in seconds; 0 disables polling."""
-        if user_input is not None:
-            return self.async_create_entry(
-                data={key: int(value) for key, value in user_input.items()}
-            )
-
-        return self.async_show_form(
-            step_id="init",
-            data_schema=self.add_suggested_values_to_schema(
-                OPTIONS_SCHEMA,  # type: ignore[arg-type]
-                {
-                    CONF_STATUS_INTERVAL: DEFAULT_STATUS_INTERVAL,
-                    CONF_PROFILES_INTERVAL: DEFAULT_PROFILES_INTERVAL,
-                    **self.config_entry.options,
-                },
-            ),
-        )
 
 
 def _normalize_host(host: str) -> str:
