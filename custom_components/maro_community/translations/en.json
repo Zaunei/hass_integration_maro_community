@@ -1,5 +1,6 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
         "title": "Connect to your MARO espresso machine",
@@ -55,6 +56,8 @@
       "certificate_changed": "This certificate differs from the one trusted before. Only continue if you expect that, e.g. after a firmware update or a reset of the machine."
     },
     "abort": {
+      "cannot_connect": "Failed to connect to the machine. Check that it is switched on.",
+      "not_maro_device": "The discovered device is not a supported MARO machine.",
       "already_configured": "This machine is already configured.",
       "reauth_successful": "Reconnected successfully.",
       "reconfigure_successful": "Reconfigured successfully."

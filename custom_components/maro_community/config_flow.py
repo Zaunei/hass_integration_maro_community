@@ -21,6 +21,7 @@ from maro_api import (
     MaroError,
     async_fetch_certificate,
     certificate_info,
+    parse_service,
 )
 import voluptuous as vol
 
@@ -46,6 +47,7 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .const import (
     CONF_CERTIFICATE,
@@ -126,6 +128,42 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
                     return await self._async_step_trust()
 
         return self._async_show_host_form("user", user_input, errors)
+
+    async def async_step_zeroconf(
+        self, discovery_info: ZeroconfServiceInfo
+    ) -> ConfigFlowResult:
+        """Offer a machine announced in the network."""
+        machine = parse_service(
+            discovery_info.name,
+            discovery_info.properties,
+            discovery_info.host,
+            discovery_info.port or 0,
+        )
+        if machine is None:
+            return self.async_abort(reason="not_maro_device")
+
+        hostname = discovery_info.hostname.rstrip(".")
+        candidates = [hostname, machine.host] if hostname else [machine.host]
+
+        await self.async_set_unique_id(machine.id)
+        if (
+            entry := self.hass.config_entries.async_entry_for_domain_unique_id(
+                self.handler, machine.id
+            )
+        ) and entry.data.get(CONF_HOST) in candidates:
+            return self.async_abort(reason="already_configured")
+        for candidate in candidates:
+            self._async_abort_entries_match({CONF_HOST: candidate})
+        errors: dict[str, str] = {}
+        for candidate in candidates:
+            if not (errors := await self._async_fetch_certificate(candidate)):
+                break
+        if errors:
+            return self.async_abort(reason="cannot_connect")
+        self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
+
+        self.context["title_placeholders"] = {"name": machine.id}
+        return await self._async_step_trust()
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None

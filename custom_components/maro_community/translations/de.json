@@ -1,5 +1,6 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
         "title": "Mit deiner MARO-Espressomaschine verbinden",
@@ -55,6 +56,8 @@
       "certificate_changed": "Dieses Zertifikat unterscheidet sich vom bisher vertrauten. Fahre nur fort, wenn du das erwartest, z. B. nach einem Firmware-Update oder einem Zurücksetzen der Maschine."
     },
     "abort": {
+      "cannot_connect": "Verbindung zur Maschine fehlgeschlagen. Prüfe, ob sie eingeschaltet ist.",
+      "not_maro_device": "Das gefundene Gerät ist keine unterstützte MARO-Maschine.",
       "already_configured": "Diese Maschine ist bereits eingerichtet.",
       "reauth_successful": "Erfolgreich neu verbunden.",
       "reconfigure_successful": "Erfolgreich neu konfiguriert."
