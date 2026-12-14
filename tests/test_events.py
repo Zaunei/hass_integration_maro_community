@@ -28,11 +28,7 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.maro_community.const import (
-    DEFAULT_STATUS_INTERVAL,
-    OFFLINE_AFTER,
-    UPDATE_EVENTS,
-)
+from custom_components.maro_community.const import OFFLINE_AFTER, STATUS_INTERVAL
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
@@ -45,7 +41,7 @@ STATUS = "sensor.maro_model_1_status"
 POWER = "switch.maro_model_1_heating"
 PROFILE = "select.maro_model_1_brew_profile"
 
-pytestmark = pytest.mark.parametrize("update_method", [UPDATE_EVENTS])
+pytestmark = pytest.mark.parametrize("follow_events", [True])
 
 
 async def setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
@@ -250,7 +246,7 @@ async def test_back_online_without_stream(
     with patch.object(
         MaroClient, "get_status", side_effect=MaroUnreachableError("timeout")
     ):
-        freezer.tick(timedelta(seconds=DEFAULT_STATUS_INTERVAL))
+        freezer.tick(timedelta(seconds=STATUS_INTERVAL))
         async_fire_time_changed(hass)
         await hass.async_block_till_done()
     assert hass.states.get(STATUS).state == "offline"
@@ -258,13 +254,13 @@ async def test_back_online_without_stream(
     with patch.object(
         MaroClient, "get_status", return_value=Status(MachineStatus.PREHEATING, None)
     ) as call:
-        freezer.tick(timedelta(seconds=DEFAULT_STATUS_INTERVAL))
+        freezer.tick(timedelta(seconds=STATUS_INTERVAL))
         async_fire_time_changed(hass)
         await hass.async_block_till_done()
         assert hass.states.get(STATUS).state == "preheating"
 
         # No more asking once it answered.
-        freezer.tick(timedelta(seconds=DEFAULT_STATUS_INTERVAL))
+        freezer.tick(timedelta(seconds=STATUS_INTERVAL))
         async_fire_time_changed(hass)
         await hass.async_block_till_done()
         call.assert_called_once()
@@ -357,12 +353,15 @@ async def test_stream_refused(
     events: ScriptedEvents,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A machine without events makes the status unavailable."""
+    """A machine without events is polled at fixed intervals."""
     await setup(hass, config_entry)
+    runtime = config_entry.runtime_data
+    assert runtime.status.update_interval is None
     await events.send(hass, Disconnected(None))
     await events.send(hass, MaroNotFoundError("404", 404))
-    assert hass.states.get(STATUS).state == STATE_UNAVAILABLE
-    assert "switch to polling" in caplog.text
+    assert runtime.status.update_interval == timedelta(seconds=10)
+    assert runtime.profiles.update_interval == timedelta(seconds=60)
+    assert "falling back to polling" in caplog.text
 
 
 async def test_unload_stops_waiting(

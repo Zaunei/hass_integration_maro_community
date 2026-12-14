@@ -16,7 +16,7 @@
 
 Community Home Assistant integration for **MARO** espresso machines (**Model 1**).
 It uses the machine's local REST API, with no cloud involved, and verifies the trusted TLS certificate on every connection.
-By default, the machine pushes every change to Home Assistant right away; polling is available as an alternative.
+By default, the machine pushes every change to Home Assistant right away, with polling as a fallback.
 
 It requires machine firmware **2.2.1 or newer**.
 Older firmware versions are not supported.
@@ -33,7 +33,6 @@ You can add several machines; each one becomes its own device.
 | Roaster | Select | Narrows the coffees below to the ones of this roaster. |
 | Coffee | Select | Narrows the profiles below to the ones of this coffee. |
 | Brew profile | Select | The profile the next shot brews with. Attributes show its coffee, roaster and mode. |
-| Reload profiles | Button | Reloads the brew profiles from the machine. |
 
 The three selects work together: **Roaster** lists all roasters, **Coffee** only the coffees of the selected roaster, and **Brew profile** only the profiles of the selected coffee.
 Only picking a brew profile talks to the machine.
@@ -175,7 +174,7 @@ Rename the device to get nicer entity IDs.
 ## Dashboard Card
 
 The device page sorts the entities alphabetically, so it lists *Brew profile* and *Coffee* before *Roaster*.
-The integration ships a card that shows them in the order you browse them: status, heating, then roaster, coffee and brew profile, and the reload button.
+The integration ships a card that shows them in the order you browse them: status, heating, then roaster, coffee and brew profile.
 
 1. Restart Home Assistant after installing or updating, and reload the page without the cache (Ctrl+Shift+R or Cmd+Shift+R).
 2. Open *Edit dashboard → Add card*, switch to *By card* and choose **MARO Community**.
@@ -197,21 +196,12 @@ title: Maro Model 1 # optional, defaults to the device name
 
 ## Updates
 
-How changes of the machine reach Home Assistant is an option: *Settings → Devices & services → MARO Community → ⚙ Configure*.
-Saving reloads the integration, so the change applies right away, without restarting Home Assistant.
+The integration follows the machine over its event stream (server-sent events) and needs no configuration.
+Polling takes over when the machine does not offer the event stream.
 
-| Update method | How it works |
-| --- | --- |
-| **Server-sent events** (default) | The machine pushes every change of the status and the brew profiles over a permanent connection. Nothing is polled. |
-| **Polling** | Home Assistant asks the machine periodically, at intervals you can adjust. |
-
-Choosing *Polling* opens a second step with the intervals; *Server-sent events* needs none.
-The intervals are kept when you switch to events, so switching back restores them.
-
-In both modes:
+In both cases:
 
 - **Heating and profile changes** made in Home Assistant show up right away, because the machine answers with the new state.
-- **Reload profiles** asks the machine for the brew profiles at any time.
 
 ### Server-sent events
 
@@ -226,19 +216,20 @@ Meanwhile the entities keep their last state.
   As soon as the machine is back, the status follows it.
 - **The machine answers, but with an error**: after 2 minutes, the entities become unavailable, until the connection works again.
 - **The machine rejects the token or presents another certificate**: Home Assistant asks you to re-authenticate.
-- **The machine refuses the event stream**: the entities become unavailable, and the log suggests switching to *Polling*.
+- **The machine refuses the event stream**: Home Assistant falls back to *Polling*, and the log says so.
 
 ### Polling
 
-| What | Default | Entities |
+The fallback when the machine refuses the event stream, e.g. an older firmware.
+The intervals are fixed.
+
+| What | Interval | Entities |
 | --- | --- | --- |
 | Status | every 10 seconds | Status, Heating |
 | Brew profiles | every 60 seconds | Roaster, Coffee, Brew profile |
 
 - **Brew profiles** are polled less often, because they rarely change.
-- **After editing profiles** or picking one on the machine's touchscreen, press **Reload profiles** or call `homeassistant.update_entity` on one of the selects to see the change before the next poll.
-- Both intervals are in seconds and have no upper limit.
-  `0` turns that poll off.
+- **After editing profiles** or picking one on the machine's touchscreen, call `homeassistant.update_entity` on one of the selects to see the change before the next poll.
 
 **When a poll fails:**
 
@@ -250,7 +241,6 @@ Meanwhile the entities keep their last state.
   Only if the next poll fails as well do they become unavailable.
 - **In both cases**, the brew profiles are not polled while the status poll fails.
   They keep their last state, or stay unavailable if their last poll failed, and are fetched again right after the next successful status poll.
-  *Reload profiles* still asks the machine at any time.
 
 ### Machine switched off when Home Assistant starts
 
@@ -357,7 +347,7 @@ Use the entities above with the standard ones, e.g. `switch.turn_on` and `select
 - **The machine rejected the API token:** copy it again from *SYSTEM DATA → SYSTEM INFO → API Token*.
 - **The certificate changed:** this happens after a firmware update or a reset. Home Assistant asks you to re-authenticate; only confirm if you expect it, and compare the fingerprint as described in [Debug](#debug).
 - **Entities are unavailable:** see [Updates](#updates) for when that happens.
-- **The log says the machine refused the event stream:** switch to *Polling* under *⚙ Configure*, see [Updates](#updates).
+- **The log says the machine refused the event stream:** Home Assistant falls back to polling, see [Updates](#updates).
 - **Debug logs:** add `custom_components.maro_community: debug` and `maro_api: debug` under `logger:` in `configuration.yaml`, or enable debug logging on the integration page, which covers both. You can download diagnostics from the device page.
 
 ## Removing the integration

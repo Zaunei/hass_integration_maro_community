@@ -28,21 +28,15 @@ import voluptuous as vol
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
     SOURCE_RECONFIGURE,
-    ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_HOST, CONF_TOKEN
-from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
-    SelectSelector,
-    SelectSelectorConfig,
-    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -52,20 +46,11 @@ from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from .const import (
     CONF_CERTIFICATE,
     CONF_MODEL,
-    CONF_PROFILES_INTERVAL,
-    CONF_STATUS_INTERVAL,
-    CONF_UPDATE_METHOD,
     DEFAULT_MODEL,
-    DEFAULT_PROFILES_INTERVAL,
-    DEFAULT_STATUS_INTERVAL,
-    DEFAULT_UPDATE_METHOD,
     DOMAIN,
     LOGGER,
     MANUFACTURER,
     MODELS,
-    UPDATE_EVENTS,
-    UPDATE_METHODS,
-    UPDATE_POLLING,
 )
 from .tls import is_known_certificate, validate_certificate
 
@@ -77,35 +62,12 @@ INTERVAL_SELECTOR = NumberSelector(
         min=0, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="s"
     )
 )
-UPDATE_METHOD_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_UPDATE_METHOD): SelectSelector(
-            SelectSelectorConfig(
-                options=UPDATE_METHODS,
-                translation_key=CONF_UPDATE_METHOD,
-                mode=SelectSelectorMode.LIST,
-            )
-        )
-    }
-)
-POLLING_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_STATUS_INTERVAL): INTERVAL_SELECTOR,
-        vol.Required(CONF_PROFILES_INTERVAL): INTERVAL_SELECTOR,
-    }
-)
 
 
 class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
     """Set up a MARO espresso machine."""
 
     VERSION = 1
-
-    @staticmethod
-    @callback
-    def async_get_options_flow(config_entry: ConfigEntry) -> MaroOptionsFlow:
-        """Return the options flow."""
-        return MaroOptionsFlow()
 
     def __init__(self) -> None:
         """Initialize the flow."""
@@ -359,62 +321,6 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
             LOGGER.debug("Cannot connect to %s: %s", host, err)
             return {"base": "cannot_connect"}
         return {}
-
-
-class MaroOptionsFlow(OptionsFlowWithReload):
-    """Choose events or polling; the entry reloads with the options."""
-
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Ask how the machine's changes reach Home Assistant."""
-        if user_input is not None:
-            if user_input[CONF_UPDATE_METHOD] == UPDATE_POLLING:
-                return await self.async_step_polling()
-            # Keep the intervals for switching back to polling.
-            return self.async_create_entry(
-                data={**self.config_entry.options, CONF_UPDATE_METHOD: UPDATE_EVENTS}
-            )
-
-        return self.async_show_form(
-            step_id="init",
-            data_schema=self.add_suggested_values_to_schema(
-                UPDATE_METHOD_SCHEMA,  # type: ignore[arg-type]
-                {
-                    CONF_UPDATE_METHOD: self.config_entry.options.get(
-                        CONF_UPDATE_METHOD, DEFAULT_UPDATE_METHOD
-                    )
-                },
-            ),
-        )
-
-    async def async_step_polling(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Ask for the polling intervals in seconds; 0 disables polling."""
-        if user_input is not None:
-            return self.async_create_entry(
-                data={
-                    CONF_UPDATE_METHOD: UPDATE_POLLING,
-                    **{key: int(value) for key, value in user_input.items()},
-                }
-            )
-
-        return self.async_show_form(
-            step_id="polling",
-            data_schema=self.add_suggested_values_to_schema(
-                POLLING_SCHEMA,  # type: ignore[arg-type]
-                {
-                    CONF_STATUS_INTERVAL: DEFAULT_STATUS_INTERVAL,
-                    CONF_PROFILES_INTERVAL: DEFAULT_PROFILES_INTERVAL,
-                    **{
-                        key: value
-                        for key, value in self.config_entry.options.items()
-                        if key != CONF_UPDATE_METHOD
-                    },
-                },
-            ),
-        )
 
 
 def _normalize_host(host: str) -> str:

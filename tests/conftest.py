@@ -13,11 +13,10 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.maro_community.const import (
     CONF_CERTIFICATE,
     CONF_MODEL,
-    CONF_UPDATE_METHOD,
     DOMAIN,
     MODEL_1,
-    UPDATE_POLLING,
 )
+from custom_components.maro_community.coordinator import MaroEventStream
 from homeassistant.const import CONF_HOST, CONF_TOKEN
 from homeassistant.core import HomeAssistant
 
@@ -88,17 +87,32 @@ def maro_port(maro: FakeMaro) -> Generator[int]:
 
 
 @pytest.fixture
-def update_method() -> str:
-    """Return how the config entry follows the machine.
+def follow_events() -> bool:
+    """Return whether the config entry follows the event stream.
 
     Most tests poll, which they drive step by step; test_events.py follows the
     event stream.
     """
-    return UPDATE_POLLING
+    return False
+
+
+@pytest.fixture(autouse=True)
+def mock_event_stream(follow_events: bool) -> Generator[None]:
+    """Fall back to polling right away, unless the test follows events."""
+    if follow_events:
+        yield
+        return
+
+    def start(stream: MaroEventStream) -> None:
+        stream._status.async_enable_polling()
+        stream._profiles.async_enable_polling()
+
+    with patch.object(MaroEventStream, "async_start", start):
+        yield
 
 
 @pytest.fixture
-def config_entry(certificate: ServerCertificate, update_method: str) -> MockConfigEntry:
+def config_entry(certificate: ServerCertificate) -> MockConfigEntry:
     """Return a config entry trusting the fake machine."""
     return MockConfigEntry(
         domain=DOMAIN,
@@ -109,5 +123,4 @@ def config_entry(certificate: ServerCertificate, update_method: str) -> MockConf
             CONF_CERTIFICATE: certificate.cert_pem,
             CONF_MODEL: MODEL_1,
         },
-        options={CONF_UPDATE_METHOD: update_method},
     )

@@ -17,7 +17,6 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.maro_community.const import (
     CARD_URL,
-    CONF_PROFILES_INTERVAL,
     DOMAIN,
     MODEL_1,
     OFFLINE_AFTER,
@@ -27,7 +26,6 @@ from custom_components.maro_community.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 from custom_components.maro_community.select import _unique
-from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN, SERVICE_PRESS
 from homeassistant.components.select import (
     ATTR_OPTION,
     DOMAIN as SELECT_DOMAIN,
@@ -44,7 +42,6 @@ from homeassistant.const import (
     STATE_ON,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
-    EntityCategory,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -63,7 +60,6 @@ POWER = "switch.maro_model_1_heating"
 ROASTER = "select.maro_model_1_roaster"
 COFFEE = "select.maro_model_1_coffee"
 PROFILE = "select.maro_model_1_brew_profile"
-RELOAD = "button.maro_model_1_reload_profiles"
 
 
 @pytest.fixture
@@ -96,9 +92,6 @@ async def test_states(
     assert profile.attributes["options"] == ["Classic"]
     assert profile.attributes["profile_id"] == "1/2/3"
     assert profile.attributes["mode"] == "expert"
-
-    reload = er.async_get(hass).async_get(RELOAD)
-    assert reload.entity_category is EntityCategory.CONFIG
 
 
 async def select(hass: HomeAssistant, entity_id: str, option: str) -> None:
@@ -295,7 +288,6 @@ async def test_offline_at_startup(
     assert hass.states.get(POWER).state == STATE_OFF
     # Its profiles are not known yet.
     assert hass.states.get(PROFILE).state == STATE_UNAVAILABLE
-    assert hass.states.get(RELOAD).state != STATE_UNAVAILABLE
 
     await maro.start()
     await refresh(hass, setup_entry=config_entry)
@@ -304,21 +296,15 @@ async def test_offline_at_startup(
     assert hass.states.get(PROFILE).state == "Classic"
 
 
-@pytest.mark.parametrize("profiles_interval", [0, 60])
 async def test_offline_at_startup_fetches_profiles(
     hass: HomeAssistant,
     maro: FakeMaro,
     maro_port: int,
     config_entry: MockConfigEntry,
-    profiles_interval: int,
 ) -> None:
-    """Fetch the profiles once the machine answers, even without polling them."""
+    """Fetch the profiles once the machine answers, ."""
     await maro.stop()
     config_entry.add_to_hass(hass)
-    hass.config_entries.async_update_entry(
-        config_entry,
-        options={**config_entry.options, CONF_PROFILES_INTERVAL: profiles_interval},
-    )
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
     assert profile_requests(maro) == 0
@@ -502,10 +488,10 @@ async def test_select_unknown_profile(
     assert hass.states.get(PROFILE).attributes["options"] == ["Classic"]
 
 
-async def test_reload_profiles(
+async def test_update_profiles(
     hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
 ) -> None:
-    """Reload the profiles on demand, with the button or update_entity."""
+    """Reload the profiles on demand, with update_entity."""
     maro.profiles.append(
         {
             "id": "3/1/1",
@@ -516,8 +502,9 @@ async def test_reload_profiles(
         }
     )
     maro.active = "3/1/1"
+    await async_setup_component(hass, "homeassistant", {})
     await hass.services.async_call(
-        BUTTON_DOMAIN, SERVICE_PRESS, {ATTR_ENTITY_ID: RELOAD}, blocking=True
+        "homeassistant", "update_entity", {ATTR_ENTITY_ID: PROFILE}, blocking=True
     )
     assert profile_requests(maro) == 2
     assert hass.states.get(ROASTER).state == "ACME Roaster"
@@ -527,26 +514,6 @@ async def test_reload_profiles(
     ]
     assert hass.states.get(COFFEE).state == "Kenya AA"
     assert hass.states.get(PROFILE).state == "Slow"
-
-    maro.active = "1/2/3"
-    await async_setup_component(hass, "homeassistant", {})
-    await hass.services.async_call(
-        "homeassistant", "update_entity", {ATTR_ENTITY_ID: PROFILE}, blocking=True
-    )
-    assert profile_requests(maro) == 3
-    assert hass.states.get(PROFILE).state == "Classic"
-
-
-async def test_reload_profiles_unreachable(
-    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
-) -> None:
-    """Tell the user when reloading fails."""
-    await maro.stop()
-    with pytest.raises(HomeAssistantError) as err:
-        await hass.services.async_call(
-            BUTTON_DOMAIN, SERVICE_PRESS, {ATTR_ENTITY_ID: RELOAD}, blocking=True
-        )
-    assert err.value.translation_key == "communication_error"
 
 
 async def test_token_revoked(
@@ -751,10 +718,10 @@ async def test_setup_without_profiles(
     assert hass.states.get(STATUS).state == "sleeping"
     assert hass.states.get(POWER).state == STATE_OFF
     assert hass.states.get(PROFILE).state == STATE_UNAVAILABLE
-    assert hass.states.get(RELOAD).state != STATE_UNAVAILABLE
 
+    await async_setup_component(hass, "homeassistant", {})
     await hass.services.async_call(
-        BUTTON_DOMAIN, SERVICE_PRESS, {ATTR_ENTITY_ID: RELOAD}, blocking=True
+        "homeassistant", "update_entity", {ATTR_ENTITY_ID: PROFILE}, blocking=True
     )
     assert hass.states.get(PROFILE).state == "Classic"
 
@@ -777,7 +744,23 @@ async def test_card(
         (ROASTER, "roaster"),
         (COFFEE, "coffee"),
         (PROFILE, "profile"),
-        (RELOAD, "reload_profiles"),
     ):
         assert registry.async_get(entity_id).translation_key == translation_key
         assert f'"{translation_key}"' in CARD_JS.read_text()
+
+
+async def test_reload_button_removed(
+    hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
+) -> None:
+    """The button of older versions is removed from the registry."""
+    registry = er.async_get(hass)
+    config_entry.add_to_hass(hass)
+    leftover = registry.async_get_or_create(
+        "button",
+        DOMAIN,
+        f"{config_entry.entry_id}_reload_profiles",
+        config_entry=config_entry,
+    )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert registry.async_get(leftover.entity_id) is None

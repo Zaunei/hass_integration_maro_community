@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Generator
-from datetime import timedelta
 from ipaddress import ip_address
 import json
 from pathlib import Path
@@ -19,18 +18,13 @@ from custom_components.maro_community.config_flow import _normalize_host
 from custom_components.maro_community.const import (
     CONF_CERTIFICATE,
     CONF_MODEL,
-    CONF_PROFILES_INTERVAL,
-    CONF_STATUS_INTERVAL,
-    CONF_UPDATE_METHOD,
     DOMAIN,
     MODEL_1,
-    UPDATE_EVENTS,
-    UPDATE_POLLING,
 )
 from homeassistant.config_entries import SOURCE_USER, SOURCE_ZEROCONF, ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_TOKEN
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType, InvalidData
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .certs import ServerCertificate, create_server_certificate
@@ -386,126 +380,6 @@ async def test_reconfigure_loaded_entry(
     assert config_entry.state is ConfigEntryState.LOADED
     assert config_entry.runtime_data is not runtime
     assert "update listener" not in caplog.text
-
-
-async def test_options_change_intervals(
-    hass: HomeAssistant,
-    maro: FakeMaro,
-    maro_port: int,
-    config_entry: MockConfigEntry,
-) -> None:
-    """Change the polling intervals; the entry reloads with them."""
-    config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
-    runtime = config_entry.runtime_data
-    assert runtime.status.update_interval == timedelta(seconds=10)
-    assert runtime.profiles.update_interval == timedelta(minutes=1)
-
-    result = await hass.config_entries.options.async_init(config_entry.entry_id)
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "init"
-
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_UPDATE_METHOD: UPDATE_POLLING}
-    )
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "polling"
-
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {CONF_STATUS_INTERVAL: 0, CONF_PROFILES_INTERVAL: 86400},
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    await hass.async_block_till_done()
-    assert config_entry.options == {
-        CONF_UPDATE_METHOD: UPDATE_POLLING,
-        CONF_STATUS_INTERVAL: 0,
-        CONF_PROFILES_INTERVAL: 86400,
-    }
-    assert config_entry.state is ConfigEntryState.LOADED
-    runtime = config_entry.runtime_data
-    assert runtime.status.update_interval is None
-    assert runtime.profiles.update_interval == timedelta(days=1)
-    # No poll is pending for the status anymore, one is for the profiles.
-    assert runtime.status._unsub_refresh is None
-    assert runtime.profiles._unsub_refresh is not None
-
-    # The form shows the current values next time.
-    result = await hass.config_entries.options.async_init(config_entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_UPDATE_METHOD: UPDATE_POLLING}
-    )
-    schema = result["data_schema"].schema
-    suggested = {str(key): key.description["suggested_value"] for key in schema}
-    assert suggested == {CONF_STATUS_INTERVAL: 0, CONF_PROFILES_INTERVAL: 86400}
-
-
-async def test_options_reject_negative(
-    hass: HomeAssistant,
-    maro: FakeMaro,
-    maro_port: int,
-    config_entry: MockConfigEntry,
-) -> None:
-    """Refuse negative intervals."""
-    config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
-
-    result = await hass.config_entries.options.async_init(config_entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_UPDATE_METHOD: UPDATE_POLLING}
-    )
-    schema = result["data_schema"].schema
-    suggested = {str(key): key.description["suggested_value"] for key in schema}
-    assert suggested == {CONF_STATUS_INTERVAL: 10, CONF_PROFILES_INTERVAL: 60}
-
-    with pytest.raises(InvalidData):
-        await hass.config_entries.options.async_configure(
-            result["flow_id"],
-            {CONF_STATUS_INTERVAL: -1, CONF_PROFILES_INTERVAL: 0},
-        )
-
-
-@pytest.mark.parametrize("update_method", [UPDATE_EVENTS])
-async def test_options_switch_methods(
-    hass: HomeAssistant,
-    maro: FakeMaro,
-    maro_port: int,
-    config_entry: MockConfigEntry,
-) -> None:
-    """Switch between events and polling, keeping the intervals."""
-    config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
-
-    result = await hass.config_entries.options.async_init(config_entry.entry_id)
-    schema = result["data_schema"].schema
-    suggested = {str(key): key.description["suggested_value"] for key in schema}
-    assert suggested == {CONF_UPDATE_METHOD: UPDATE_EVENTS}
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_UPDATE_METHOD: UPDATE_POLLING}
-    )
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_STATUS_INTERVAL: 5, CONF_PROFILES_INTERVAL: 30}
-    )
-    await hass.async_block_till_done()
-    assert config_entry.runtime_data.status.update_interval == timedelta(seconds=5)
-
-    # Events need no intervals: no second step.
-    result = await hass.config_entries.options.async_init(config_entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_UPDATE_METHOD: UPDATE_EVENTS}
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    await hass.async_block_till_done()
-    assert config_entry.options == {
-        CONF_UPDATE_METHOD: UPDATE_EVENTS,
-        CONF_STATUS_INTERVAL: 5,
-        CONF_PROFILES_INTERVAL: 30,
-    }
-    assert config_entry.runtime_data.status.update_interval is None
-    assert config_entry.runtime_data.profiles.update_interval is None
 
 
 async def test_reauth_empty_token(

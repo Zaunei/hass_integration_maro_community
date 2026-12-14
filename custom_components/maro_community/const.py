@@ -24,22 +24,12 @@ DEFAULT_MODEL: Final = MODEL_1
 
 CONF_CERTIFICATE: Final = "certificate"
 CONF_MODEL: Final = "model"
-CONF_UPDATE_METHOD: Final = "update_method"
-CONF_STATUS_INTERVAL: Final = "status_interval"
-CONF_PROFILES_INTERVAL: Final = "profiles_interval"
 
-# How the machine's changes reach Home Assistant: its event stream (server-sent
-# events), or polling with the intervals below.
-UPDATE_EVENTS: Final = "events"
-UPDATE_POLLING: Final = "polling"
-UPDATE_METHODS: Final = [UPDATE_EVENTS, UPDATE_POLLING]
-DEFAULT_UPDATE_METHOD: Final = UPDATE_EVENTS
-
-# Polling intervals in seconds; 0 disables polling.
-DEFAULT_STATUS_INTERVAL: Final = 10
+# Polling intervals in seconds, the fallback when the event stream is refused.
+STATUS_INTERVAL: Final = 10
 # Profiles rarely change; changes from Home Assistant return them anyway, and
 # they can be reloaded on demand.
-DEFAULT_PROFILES_INTERVAL: Final = 60
+PROFILES_INTERVAL: Final = 60
 
 # Failed polls in a row that keep the last data before entities go unavailable.
 TOLERATED_FAILED_POLLS: Final = 3

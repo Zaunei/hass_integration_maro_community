@@ -1,15 +1,18 @@
 """Data update coordinators for the MARO Community integration.
 
-By default, the machine's event stream (server-sent events) pushes every change
-of the status and the profiles, and nothing is polled. A lost stream is
-reconnected; the status keeps its value for OFFLINE_AFTER, then the machine is
-asked once. While offline or unavailable, the machine is also asked at the
-default status interval, as the stream reconnects slowly and may stay silent.
+The machine's event stream (server-sent events) pushes every change of the
+status and the profiles. A lost stream is reconnected; the status keeps its
+value for OFFLINE_AFTER, then the machine is asked once: it becomes "offline" if
+it does not answer at all, or unavailable if it answers badly. The stream only
+reports the first error of an outage, so it cannot tell which one it is.
+While the status is offline or unavailable, the machine is also asked at the
+status interval, as the stream reconnects slowly and may stay silent.
 
-Alternatively, both are polled. The status changes often and is cheap, so it is polled frequently. The brew
-profiles rarely change, so they are polled less often: profile changes made
-from Home Assistant return the new profiles anyway, and they can be reloaded
-on demand. Both intervals are options of the config entry.
+If the machine refuses the event stream, e.g. an older firmware, both are
+polled at fixed intervals instead. The status changes often and is
+cheap, so it is polled frequently. The brew profiles rarely change, so they are
+polled less often: profile changes made from Home Assistant return the new
+profiles anyway, and they can be reloaded on demand.
 
 A few failed polls keep the last data, so a single lost request does not make
 the entities unavailable. A machine that does not answer at all is probably
@@ -48,28 +51,17 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .const import (
-    CONF_PROFILES_INTERVAL,
-    CONF_STATUS_INTERVAL,
-    CONF_UPDATE_METHOD,
-    DEFAULT_PROFILES_INTERVAL,
-    DEFAULT_STATUS_INTERVAL,
-    DEFAULT_UPDATE_METHOD,
     DOMAIN,
     LOGGER,
     OFFLINE_AFTER,
+    PROFILES_INTERVAL,
+    STATUS_INTERVAL,
     STATUS_OFFLINE,
     STATUSES,
     TOLERATED_FAILED_POLLS,
-    UPDATE_EVENTS,
 )
 
 type MaroConfigEntry = ConfigEntry[MaroRuntimeData]
-
-
-def uses_events(config_entry: MaroConfigEntry) -> bool:
-    """Return whether the event stream pushes the changes, instead of polling."""
-    method = config_entry.options.get(CONF_UPDATE_METHOD, DEFAULT_UPDATE_METHOD)
-    return bool(method == UPDATE_EVENTS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,8 +77,7 @@ class MaroCoordinator[T](DataUpdateCoordinator[T]):
     """Poll one endpoint of the machine."""
 
     config_entry: MaroConfigEntry
-    interval_option: str
-    default_interval: int
+    poll_interval: int
 
     def __init__(
         self,
@@ -101,18 +92,19 @@ class MaroCoordinator[T](DataUpdateCoordinator[T]):
             LOGGER,
             config_entry=config_entry,
             name=f"{DOMAIN} {name}",
-            update_interval=self.configured_interval(config_entry),
+            update_interval=None,
             always_update=False,
         )
         self.client = client
         self._failed_polls = 0
 
-    def configured_interval(self, config_entry: MaroConfigEntry) -> timedelta | None:
-        """Return the polling interval of the options; None disables polling."""
-        if uses_events(config_entry):
-            return None
-        seconds = config_entry.options.get(self.interval_option, self.default_interval)
-        return timedelta(seconds=seconds) if seconds > 0 else None
+    @callback
+    def async_enable_polling(self) -> None:
+        """Poll, as the event stream is not available."""
+        if self.update_interval is not None:
+            return
+        self.update_interval = timedelta(seconds=self.poll_interval)
+        self._schedule_refresh()
 
     @callback
     def async_set_updated_data(self, data: T) -> None:
@@ -164,8 +156,7 @@ class MaroCoordinator[T](DataUpdateCoordinator[T]):
 class MaroStatusCoordinator(MaroCoordinator[str]):
     """Poll what the machine is doing."""
 
-    interval_option = CONF_STATUS_INTERVAL
-    default_interval = DEFAULT_STATUS_INTERVAL
+    poll_interval = STATUS_INTERVAL
 
     def __init__(
         self,
@@ -334,7 +325,7 @@ class MaroStatusCoordinator(MaroCoordinator[str]):
         self._unsub_recovery = async_track_time_interval(
             self.hass,
             self._async_recover,
-            timedelta(seconds=self.default_interval),
+            timedelta(seconds=self.poll_interval),
             cancel_on_shutdown=True,
         )
 
@@ -365,8 +356,7 @@ class MaroStatusCoordinator(MaroCoordinator[str]):
 class MaroProfilesCoordinator(MaroCoordinator[Profiles]):
     """Poll the brew profiles, rarely or not at all."""
 
-    interval_option = CONF_PROFILES_INTERVAL
-    default_interval = DEFAULT_PROFILES_INTERVAL
+    poll_interval = PROFILES_INTERVAL
 
     def __init__(
         self, hass: HomeAssistant, config_entry: MaroConfigEntry, client: MaroClient
@@ -393,7 +383,7 @@ class MaroProfilesCoordinator(MaroCoordinator[Profiles]):
     def _poll_failed(self, err: MaroError) -> Profiles:
         if self.data is None:
             # Do not fail the setup: the status works without the profiles,
-            # which are polled again or reloaded with the button.
+            # which are polled again.
             LOGGER.warning(
                 "Cannot fetch the profiles of %s: %s", self.config_entry.title, err
             )
@@ -473,16 +463,11 @@ class MaroEventStream:
         except MaroError as err:
             # An answer the stream cannot recover from, e.g. an older firmware
             # without events.
-            LOGGER.error(
-                "%s refused the event stream, switch to polling in the options: %s",
+            LOGGER.warning(
+                "%s refused the event stream, falling back to polling: %s",
                 self._config_entry.title,
                 err,
             )
             self._status.async_cancel_stream_lost()
-            self._status.async_set_update_error(
-                UpdateFailed(
-                    translation_domain=DOMAIN,
-                    translation_key="cannot_connect",
-                    translation_placeholders={"error": str(err)},
-                )
-            )
+            self._status.async_enable_polling()
+            self._profiles.async_enable_polling()
