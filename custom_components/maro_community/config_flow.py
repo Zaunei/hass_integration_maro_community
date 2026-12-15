@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import suppress
+from functools import partial
 from ipaddress import ip_address
 import re
 from typing import Any
@@ -28,6 +29,7 @@ import voluptuous as vol
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
     SOURCE_RECONFIGURE,
+    ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
 )
@@ -115,6 +117,15 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         if errors:
             return self.async_abort(reason="cannot_connect")
         self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
+        assert self._certificate is not None
+        if (entry := self._async_entry_for_certificate(self._certificate)) is not None:
+            # The certificate belongs to a single machine, so this is the
+            # machine that is already set up, under another name or address.
+            if entry.data.get(CONF_HOST) != self._host:
+                self.hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, CONF_HOST: self._host}
+                )
+            return self.async_abort(reason="already_configured")
 
         self.context["title_placeholders"] = {"name": machine.id}
         return await self._async_step_trust()
@@ -240,6 +251,8 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
                     return self.async_update_reload_and_abort(
                         self._get_reconfigure_entry(), data_updates=data
                     )
+                if self.unique_id is None:
+                    await self._async_identify_machine(token)
                 return self.async_create_entry(
                     title=f"{MANUFACTURER} {MODELS[DEFAULT_MODEL]}",
                     data={**data, CONF_MODEL: DEFAULT_MODEL},
@@ -313,6 +326,46 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
             LOGGER.debug("Cannot connect to %s: %s", host, err)
             return {"base": "cannot_connect"}
         return {}
+
+    async def _async_identify_machine(self, token: str) -> None:
+        """Tie a new entry to the machine by the id it announces itself with.
+
+        The id is the name of the machine's mDNS service, so that discovery
+        recognises the entry instead of offering the machine again. A machine
+        that cannot be asked for its id is set up as before, without one.
+        """
+        assert self._host is not None
+        assert self._certificate is not None
+        # The client builds an SSL context in its constructor, which blocks.
+        client = await self.hass.async_add_executor_job(
+            partial(
+                MaroClient,
+                self._host,
+                token,
+                session=async_get_clientsession(self.hass),
+                ca_cert=self._certificate,
+            )
+        )
+        try:
+            info = await client.get_info()
+        except MaroError as err:
+            LOGGER.warning("Cannot ask %s for its id: %s", self._host, err)
+            return
+        await self.async_set_unique_id(info.id)
+        self._abort_if_unique_id_configured()
+
+    def _async_entry_for_certificate(self, certificate: str) -> ConfigEntry | None:
+        """Find the entry of the machine that presents this certificate.
+
+        The certificate belongs to a single machine, so it identifies it even
+        when it is announced under another name or address, and even when its
+        entry has no unique id yet.
+        """
+        for entry in self.hass.config_entries.async_entries(self.handler):
+            stored = entry.data.get(CONF_CERTIFICATE)
+            if stored is not None and _same_certificate(stored, certificate):
+                return entry
+        return None
 
 
 def _normalize_host(host: str) -> str:

@@ -56,6 +56,7 @@ class FakeMaro:
     ssl_context: ssl.SSLContext
     status: str = "sleeping"
     active: str | None = "1/2/3"
+    machine_id: str = "maro-1234"
     profiles: list[dict[str, Any]] = field(
         default_factory=lambda: [
             {
@@ -84,6 +85,7 @@ class FakeMaro:
         _ignore_rejected_handshakes(asyncio.get_running_loop())
         app = web.Application(middlewares=[self._auth])
         app.router.add_get("/api/v1/status", self._get_status)
+        app.router.add_get("/api/v1/info", self._get_info)
         app.router.add_post("/api/v1/action", self._post_action)
         app.router.add_get("/api/v1/profiles", self._get_profiles)
         app.router.add_post("/api/v1/profiles", self._post_profiles)
@@ -170,6 +172,17 @@ class FakeMaro:
 
     async def _get_status(self, request: web.Request) -> web.Response:
         return self._status()
+
+    async def _get_info(self, request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "id": self.machine_id,
+                "model": "mm1",
+                "app_version": "",
+                "os_version": "",
+                "api_version": 1,
+            }
+        )
 
     async def _post_action(self, request: web.Request) -> web.Response:
         body = await request.json()
