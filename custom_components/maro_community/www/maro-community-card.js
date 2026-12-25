@@ -4,8 +4,7 @@ const DOMAIN = "maro_community";
 // Rows of entities the machine does not have, e.g. because of its firmware, are
 // left out.
 const ROWS = [
-  ["sensor", "status"],
-  ["sensor", "preheat_progress", { onlyWithValue: true }],
+  ["sensor", "status", { progress: "preheat_progress" }],
   ["switch", "power"],
   ["number", "cup_tray"],
   "divider",
@@ -42,25 +41,24 @@ class MaroCommunityCard extends HTMLElement {
         entity.device_id === this._config.device_id &&
         entity.platform === DOMAIN,
     );
-    return ROWS.flatMap((row) => {
-      if (row === "divider") return [{ type: "divider" }];
-      const [domain, translationKey, { onlyWithValue } = {}] = row;
-      const entity = entities.find(
+    const find = (domain, translationKey) =>
+      entities.find(
         (e) =>
           e.entity_id.startsWith(`${domain}.`) &&
           e.translation_key === translationKey,
-      );
+      )?.entity_id;
+    return ROWS.flatMap((row) => {
+      if (row === "divider") return [{ type: "divider" }];
+      const [domain, translationKey, { progress } = {}] = row;
+      const entity = find(domain, translationKey);
       if (!entity) return [];
-      const entityRow = { entity: entity.entity_id };
-      if (!onlyWithValue) return [entityRow];
+      const progressEntity = progress && find(domain, progress);
+      if (!progressEntity) return [{ entity }];
       return [
         {
-          type: "conditional",
-          conditions: ["unknown", "unavailable"].map((state) => ({
-            entity: entity.entity_id,
-            state_not: state,
-          })),
-          row: entityRow,
+          type: "custom:maro-community-progress-row",
+          entity,
+          progress_entity: progressEntity,
         },
       ];
     });
@@ -93,6 +91,35 @@ class MaroCommunityCard extends HTMLElement {
       (e) => e.platform === DOMAIN,
     );
     return { device_id: entity?.device_id ?? "" };
+  }
+}
+
+// A sensor row that adds the progress to the state while there is one, e.g.
+// "Preheating · 64%".
+class MaroCommunityProgressRow extends HTMLElement {
+  setConfig(config) {
+    this._config = config;
+    this._row = undefined;
+  }
+
+  set hass(hass) {
+    if (!this._row) {
+      this._row = document.createElement("hui-generic-entity-row");
+      this._row.config = this._config;
+      this.style.display = "block";
+      this.replaceChildren(this._row);
+    }
+    const entity = hass.states[this._config.entity];
+    const progress = hass.states[this._config.progress_entity];
+    this._row.hass = hass;
+    this._row.stateObj = entity;
+    this._row.textContent = [
+      entity,
+      ["unknown", "unavailable"].includes(progress?.state) ? null : progress,
+    ]
+      .filter(Boolean)
+      .map((stateObj) => hass.formatEntityState(stateObj))
+      .join(" · ");
   }
 }
 
@@ -137,6 +164,7 @@ class MaroCommunityCardEditor extends HTMLElement {
 }
 
 customElements.define("maro-community-card", MaroCommunityCard);
+customElements.define("maro-community-progress-row", MaroCommunityProgressRow);
 customElements.define("maro-community-card-editor", MaroCommunityCardEditor);
 
 window.customCards = window.customCards || [];
