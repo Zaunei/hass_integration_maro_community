@@ -59,6 +59,7 @@
       "cannot_connect": "Failed to connect to the machine. Check that it is switched on.",
       "not_maro_device": "The discovered device is not a supported MARO machine.",
       "already_configured": "This machine is already configured.",
+      "already_in_progress": "This machine is already being set up. Finish or close the other dialog first.",
       "reauth_successful": "Reconnected successfully.",
       "reconfigure_successful": "Reconfigured successfully."
     }
