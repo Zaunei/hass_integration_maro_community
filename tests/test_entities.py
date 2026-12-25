@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -961,7 +962,9 @@ async def test_card(
     hass: HomeAssistant, mock_frontend: MagicMock, setup_entry: MockConfigEntry
 ) -> None:
     """Serve the card, which finds the entities by their translation keys."""
-    mock_frontend.assert_called_once_with(hass, CARD_URL)
+    # The URL changes with the card, so that no cache serves an outdated one.
+    version = sha256(CARD_JS.read_bytes()).hexdigest()[:8]
+    mock_frontend.assert_called_once_with(hass, f"{CARD_URL}?v={version}")
     registry = er.async_get(hass)
     for entity_id, translation_key in (
         (STATUS, "status"),
