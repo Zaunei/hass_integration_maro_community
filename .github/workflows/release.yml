@@ -8,14 +8,17 @@ on:
 permissions: {}
 
 jobs:
-  validate:
-    uses: ./.github/workflows/validate.yml
-
-  tests:
-    uses: ./.github/workflows/tests.yml
+  checks:
+    # For looking up the previous runs
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/checks.yml
 
   release:
-    needs: [validate, tests]
+    needs: checks
+    # Without a status function, the checks skipped inside would skip this job too.
+    if: ${{ !cancelled() && needs.checks.result == 'success' }}
     name: Create GitHub release
     runs-on: ubuntu-latest
     permissions:

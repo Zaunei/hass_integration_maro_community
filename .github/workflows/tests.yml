@@ -1,20 +1,23 @@
 name: Tests
 
+# On main and for releases, checks.yml calls this workflow if needed.
 on:
-  push:
-    branches: [main]
-    paths: &paths
+  pull_request:
+    # Keep in step with .github/scripts/needed-checks.sh
+    paths:
       - "custom_components/**"
       - "tests/**"
       - "requirements_test*.txt"
       - "pyproject.toml"
       - ".github/workflows/tests.yml"
-  pull_request:
-    paths: *paths
   workflow_dispatch:
   workflow_call:
 
 permissions: {}
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   tests:

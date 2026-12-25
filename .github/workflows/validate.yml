@@ -1,8 +1,7 @@
 name: Validate
 
+# On main and for releases, checks.yml calls this workflow if needed.
 on:
-  push:
-    branches: [main]
   pull_request:
   schedule:
     - cron: "0 0 * * 6"
@@ -10,6 +9,10 @@ on:
   workflow_call:
 
 permissions: {}
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   hacs:

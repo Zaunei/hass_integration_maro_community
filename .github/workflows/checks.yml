@@ -1,0 +1,50 @@
+# Runs Validate and Tests on main and for releases, unless they already passed
+# on the same content. Pull requests trigger the two workflows directly.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions: {}
+
+# No github.workflow here: in a called workflow it is the name of the caller.
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  needed:
+    name: Find needed checks
+    # scripts/release.sh pushes the release commit together with its tag, and
+    # the Release workflow checks the tag.
+    if: >-
+      github.ref_type == 'tag' ||
+      !startsWith(github.event.head_commit.message, 'chore: release v')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      validate: ${{ steps.needed.outputs.validate }}
+      tests: ${{ steps.needed.outputs.tests }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: needed
+        shell: bash # with pipefail
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/needed-checks.sh | tee -a "$GITHUB_OUTPUT"
+
+  validate:
+    needs: needed
+    if: needs.needed.outputs.validate != 'false'
+    uses: ./.github/workflows/validate.yml
+
+  tests:
+    needs: needed
+    if: needs.needed.outputs.tests != 'false'
+    uses: ./.github/workflows/tests.yml
