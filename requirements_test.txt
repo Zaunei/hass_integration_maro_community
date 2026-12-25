@@ -1,3 +1,6 @@
 mypy==2.4.1
 pytest-homeassistant-custom-component==0.13.375
 maro-api==1.1.0
+# The version in Home Assistant's package_constraints.txt; newer ones can break its test fixtures.
+# Change it together with pytest-homeassistant-custom-component.
+habluetooth==7.1.2
