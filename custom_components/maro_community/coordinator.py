@@ -27,6 +27,7 @@ from datetime import datetime, timedelta
 
 from maro_api import (
     Connected,
+    Machine,
     MaroAuthError,
     MaroCertificateError,
     MaroClient,
@@ -35,6 +36,7 @@ from maro_api import (
     MaroUnreachableError,
     Profiles,
     ProfilesEvent,
+    Status,
     StatusEvent,
 )
 
@@ -68,6 +70,24 @@ class MaroRuntimeData:
     client: MaroClient
     status: MaroStatusCoordinator
     profiles: MaroProfilesCoordinator
+
+
+@dataclass(frozen=True, slots=True)
+class MaroState:
+    """What the machine is doing, or that it is offline."""
+
+    status: str
+    # The heaters and the active profile. None if the machine is offline or its
+    # firmware is older than 2.2.2.
+    machine: Machine | None = None
+
+    @classmethod
+    def from_status(cls, status: Status) -> MaroState:
+        """Return the state for an answer or an event of the machine."""
+        return cls(status.status, status.machine)
+
+
+OFFLINE = MaroState(STATUS_OFFLINE)
 
 
 class MaroCoordinator[T](DataUpdateCoordinator[T]):
@@ -169,7 +189,7 @@ def _stream_refused_error() -> UpdateFailed:
     return UpdateFailed(translation_domain=DOMAIN, translation_key="stream_refused")
 
 
-class MaroStatusCoordinator(MaroCoordinator[str]):
+class MaroStatusCoordinator(MaroCoordinator[MaroState]):
     """Track what the machine is doing."""
 
     def __init__(
@@ -188,18 +208,18 @@ class MaroStatusCoordinator(MaroCoordinator[str]):
         self._probe: asyncio.Task[None] | None = None
         self._unsub_recovery: CALLBACK_TYPE | None = None
 
-    async def _async_update_data(self) -> str:
-        status = await self._async_fetch(self._async_get_status)
-        self._check_known(status)
-        return status
+    async def _async_update_data(self) -> MaroState:
+        state = await self._async_fetch(self._async_get_state)
+        self._check_known(state.status)
+        return state
 
-    async def _async_get_status(self) -> str:
-        return (await self.client.get_status()).status
+    async def _async_get_state(self) -> MaroState:
+        return MaroState.from_status(await self.client.get_status())
 
     @callback
-    def async_set_updated_data(self, data: str) -> None:
+    def async_set_updated_data(self, data: MaroState) -> None:
         """Take the status the machine pushed or an action returned."""
-        self._check_known(data)
+        self._check_known(data.status)
         super().async_set_updated_data(data)
 
     def _check_known(self, status: str) -> None:
@@ -217,7 +237,7 @@ class MaroStatusCoordinator(MaroCoordinator[str]):
         trusted (unavailable). Entities report this state instead of trying
         actions on the machine or asking the user to just try again.
         """
-        return self.data == STATUS_OFFLINE or not self.last_update_success
+        return self.data == OFFLINE or not self.last_update_success
 
     def _fetch_succeeded(self) -> None:
         super()._fetch_succeeded()
@@ -228,10 +248,10 @@ class MaroStatusCoordinator(MaroCoordinator[str]):
     def _machine_answered(self) -> None:
         if self._unreachable_since is not None:
             self._unreachable_since = None
-            if self.data == STATUS_OFFLINE:
+            if self.data == OFFLINE:
                 LOGGER.info("%s is online again", self.config_entry.title)
 
-    def _fetch_failed(self, err: MaroError) -> str:
+    def _fetch_failed(self, err: MaroError) -> MaroState:
         """Consider a machine that does not answer for a while switched off."""
         self._profiles.async_pause()
         if not isinstance(err, MaroUnreachableError):
@@ -242,8 +262,8 @@ class MaroStatusCoordinator(MaroCoordinator[str]):
         now = dt_util.utcnow()
         if self._unreachable_since is None:
             self._unreachable_since = now
-        if self.data == STATUS_OFFLINE:
-            return STATUS_OFFLINE
+        if self.data == OFFLINE:
+            return OFFLINE
         if self.data is None:
             # Switched off already when the integration starts.
             self._start_recovery()
@@ -252,7 +272,7 @@ class MaroStatusCoordinator(MaroCoordinator[str]):
                 self.config_entry.title,
                 err,
             )
-            return STATUS_OFFLINE
+            return OFFLINE
         if now - self._unreachable_since >= OFFLINE_AFTER:
             LOGGER.info(
                 "%s has not answered since %s, considering it offline: %s",
@@ -260,7 +280,7 @@ class MaroStatusCoordinator(MaroCoordinator[str]):
                 self._unreachable_since.isoformat(),
                 err,
             )
-            return STATUS_OFFLINE
+            return OFFLINE
         LOGGER.debug("%s does not answer: %s", self.config_entry.title, err)
         return self.data
 
@@ -286,7 +306,7 @@ class MaroStatusCoordinator(MaroCoordinator[str]):
         if self.stream_refused:
             return
         LOGGER.debug("Lost the events of %s: %s", self.config_entry.title, err)
-        if self._unsub_stream_lost is not None or self.data == STATUS_OFFLINE:
+        if self._unsub_stream_lost is not None or self.data == OFFLINE:
             return
         if err is None or isinstance(err, MaroUnreachableError):
             self._unreachable_since = dt_util.utcnow()
@@ -328,7 +348,7 @@ class MaroStatusCoordinator(MaroCoordinator[str]):
             err,
         )
         # Not an answer of the machine, so not counted as one.
-        DataUpdateCoordinator.async_set_updated_data(self, STATUS_OFFLINE)
+        DataUpdateCoordinator.async_set_updated_data(self, OFFLINE)
         self._profiles.async_pause()
         self._start_recovery()
 
@@ -349,7 +369,7 @@ class MaroStatusCoordinator(MaroCoordinator[str]):
                 )
             )
         else:
-            self.async_set_updated_data(status.status)
+            self.async_set_updated_data(MaroState.from_status(status))
 
     def _start_recovery(self) -> None:
         """Ask a machine that is offline or unavailable if it is back.
@@ -378,7 +398,7 @@ class MaroStatusCoordinator(MaroCoordinator[str]):
             LOGGER.debug("%s still does not answer: %s", self.config_entry.title, err)
             return
         if self._unsub_recovery is not None:
-            self.async_set_updated_data(status.status)
+            self.async_set_updated_data(MaroState.from_status(status))
 
     async def async_shutdown(self) -> None:
         """Stop waiting for the machine."""
@@ -483,7 +503,9 @@ class MaroEventStream:
             try:
                 async for event in self._client.listen():
                     if isinstance(event, StatusEvent):
-                        self._status.async_set_updated_data(event.data.status)
+                        self._status.async_set_updated_data(
+                            MaroState.from_status(event.data)
+                        )
                     elif isinstance(event, ProfilesEvent):
                         self._profiles.async_set_updated_data(event.data)
                     elif isinstance(event, Connected):

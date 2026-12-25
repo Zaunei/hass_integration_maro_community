@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from maro_api import (
+    Action,
+    CupTraySetting,
     MaroAuthError,
     MaroBusyError,
     MaroCertificateError,
@@ -13,12 +15,19 @@ from maro_api import (
     MaroUnreachableError,
 )
 
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_MODEL, DEFAULT_MODEL, DOMAIN, MANUFACTURER, MODELS
-from .coordinator import MaroCoordinator
+from .coordinator import (
+    MaroConfigEntry,
+    MaroCoordinator,
+    MaroState,
+    MaroStatusCoordinator,
+)
 
 
 class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):
@@ -65,3 +74,49 @@ class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):
                 translation_key="communication_error",
                 translation_placeholders={"error": str(err)},
             ) from err
+
+
+class MaroStatusEntity(MaroEntity[MaroStatusCoordinator]):
+    """An entity that follows the status and may change it."""
+
+    async def _async_post_action(
+        self, action: Action, data: CupTraySetting | None = None
+    ) -> None:
+        """Run an action and take over the state the machine answers with."""
+        if self.coordinator.offline:
+            # Do not try to reach a machine that is known offline.
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="machine_offline"
+            )
+        status = await self._async_call(
+            self.coordinator.client.post_action(action, data)
+        )
+        self.coordinator.async_set_updated_data(MaroState.from_status(status))
+
+
+@callback
+def async_add_with_heaters(entry: MaroConfigEntry, add: Callable[[], None]) -> None:
+    """Add entities as soon as the machine reports its heaters.
+
+    Firmware older than 2.2.2 does not, and a machine that is switched off may
+    do so later.
+    """
+    coordinator = entry.runtime_data.status
+    added = False
+
+    @callback
+    def check() -> None:
+        nonlocal added
+        if entry.state not in (
+            ConfigEntryState.SETUP_IN_PROGRESS,
+            ConfigEntryState.LOADED,
+        ):
+            # Unloading removes the platforms before it removes this listener.
+            return
+        if not added and coordinator.data.machine is not None:
+            added = True
+            add()
+
+    check()
+    if not added:
+        entry.async_on_unload(coordinator.async_add_listener(check))

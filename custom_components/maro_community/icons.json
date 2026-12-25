@@ -1,5 +1,10 @@
 {
   "entity": {
+    "number": {
+      "cup_tray": {
+        "default": "mdi:heating-coil"
+      }
+    },
     "select": {
       "roaster": {
         "default": "mdi:store"
@@ -12,6 +17,9 @@
       }
     },
     "sensor": {
+      "preheat_progress": {
+        "default": "mdi:thermometer-chevron-up"
+      },
       "status": {
         "default": "mdi:coffee-maker",
         "state": {

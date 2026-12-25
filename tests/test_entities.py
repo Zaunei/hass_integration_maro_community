@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -23,6 +24,11 @@ from custom_components.maro_community.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 from custom_components.maro_community.select import _unique
+from homeassistant.components.number import (
+    ATTR_VALUE,
+    DOMAIN as NUMBER_DOMAIN,
+    SERVICE_SET_VALUE,
+)
 from homeassistant.components.select import (
     ATTR_OPTION,
     DOMAIN as SELECT_DOMAIN,
@@ -39,6 +45,7 @@ from homeassistant.const import (
     STATE_ON,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
+    Platform,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -56,6 +63,8 @@ POWER = "switch.maro_model_1_heating"
 ROASTER = "select.maro_model_1_roaster"
 COFFEE = "select.maro_model_1_coffee"
 PROFILE = "select.maro_model_1_brew_profile"
+CUP_TRAY = "number.maro_model_1_cup_tray"
+PREHEAT = "sensor.maro_model_1_preheating_progress"
 
 
 @pytest.fixture
@@ -388,6 +397,194 @@ async def test_action_offline(
     call.assert_not_called()
 
 
+async def set_cup_tray(hass: HomeAssistant, temperature: float) -> None:
+    """Set the temperature of the cup tray."""
+    await hass.services.async_call(
+        NUMBER_DOMAIN,
+        SERVICE_SET_VALUE,
+        {ATTR_ENTITY_ID: CUP_TRAY, ATTR_VALUE: temperature},
+        blocking=True,
+    )
+
+
+async def test_preheat_progress(
+    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
+) -> None:
+    """Show the progress only while the machine heats up."""
+    assert hass.states.get(PREHEAT).state == STATE_UNKNOWN
+    maro.status = "preheating"
+    maro.preheat_percent = 40
+    await refresh(hass, setup_entry)
+    assert hass.states.get(PREHEAT).state == "40"
+    assert hass.states.get(PREHEAT).attributes["unit_of_measurement"] == "%"
+
+    maro.status = "preheated"
+    await refresh(hass, setup_entry)
+    assert hass.states.get(PREHEAT).state == STATE_UNKNOWN
+
+
+async def test_cup_tray(
+    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
+) -> None:
+    """Set the temperature of the cup tray and switch it off."""
+    maro.status = "idle"
+    await refresh(hass, setup_entry)
+    state = hass.states.get(CUP_TRAY)
+    assert float(state.state) == 45
+    assert (state.attributes["min"], state.attributes["max"]) == (30, 55)
+
+    await set_cup_tray(hass, 50)
+    assert maro.cup_tray == 50
+    assert float(hass.states.get(CUP_TRAY).state) == 50
+
+    # The lowest temperature is off, which the machine reports as 0.
+    await set_cup_tray(hass, 30)
+    assert maro.cup_tray == 0
+    assert float(hass.states.get(CUP_TRAY).state) == 30
+
+    with pytest.raises(ServiceValidationError):
+        await set_cup_tray(hass, 56)
+    assert maro.cup_tray == 0
+
+
+async def test_cup_tray_asleep(
+    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
+) -> None:
+    """The temperature can be set ahead, but is only known once awake."""
+    assert hass.states.get(CUP_TRAY).state == STATE_UNKNOWN
+    await set_cup_tray(hass, 50)
+    assert hass.states.get(CUP_TRAY).state == STATE_UNKNOWN
+
+    await hass.services.async_call(
+        SWITCH_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: POWER}, blocking=True
+    )
+    assert float(hass.states.get(CUP_TRAY).state) == 50
+
+
+async def test_cup_tray_busy(
+    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
+) -> None:
+    """Tell the user when the machine is busy."""
+    maro.status = "steaming"
+    with pytest.raises(HomeAssistantError) as err:
+        await set_cup_tray(hass, 50)
+    assert err.value.translation_key == "machine_busy"
+
+
+async def test_heaters_offline(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    setup_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The heaters of a machine that is offline are unknown and not settable."""
+    maro.status = "idle"
+    await refresh(hass, setup_entry)
+    await maro.stop()
+    await refresh(hass, setup_entry)
+    # Not considered offline yet.
+    assert float(hass.states.get(CUP_TRAY).state) == 45
+    freezer.tick(OFFLINE_AFTER)
+    await refresh(hass, setup_entry)
+    assert hass.states.get(STATUS).state == "offline"
+    assert hass.states.get(CUP_TRAY).state == STATE_UNKNOWN
+    assert hass.states.get(PREHEAT).state == STATE_UNKNOWN
+
+    with (
+        patch.object(setup_entry.runtime_data.client, "post_action") as call,
+        pytest.raises(ServiceValidationError) as err,
+    ):
+        await set_cup_tray(hass, 50)
+    assert err.value.translation_key == "machine_offline"
+    call.assert_not_called()
+
+
+async def test_heaters_need_firmware(
+    hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
+) -> None:
+    """Add the heaters' entities once an updated machine reports them."""
+    maro.reports_machine = False
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(STATUS).state == "sleeping"
+    assert hass.states.get(CUP_TRAY) is None
+    assert hass.states.get(PREHEAT) is None
+    diagnostics = await async_get_config_entry_diagnostics(hass, config_entry)
+    assert diagnostics["machine"] is None
+
+    maro.reports_machine = True
+    for status in ("idle", "preheating"):
+        maro.status = status
+        await refresh(hass, config_entry)
+        assert float(hass.states.get(CUP_TRAY).state) == 45
+    assert hass.states.get(PREHEAT).state == "0"
+    assert (
+        len(
+            er.async_entries_for_config_entry(er.async_get(hass), config_entry.entry_id)
+        )
+        == 7
+    )
+
+    # Going back to the old firmware keeps them, without a value.
+    maro.reports_machine = False
+    await refresh(hass, config_entry)
+    assert hass.states.get(CUP_TRAY).state == STATE_UNKNOWN
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+async def test_heaters_after_offline_startup(
+    hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
+) -> None:
+    """Add the heaters' entities once a machine that was off answers."""
+    await maro.stop()
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(CUP_TRAY) is None
+
+    maro.status = "idle"
+    await maro.start()
+    await refresh(hass, config_entry)
+    assert float(hass.states.get(CUP_TRAY).state) == 45
+
+
+async def test_heaters_reported_while_unloading(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    maro_port: int,
+    config_entry: MockConfigEntry,
+) -> None:
+    """Do not add entities to platforms that are being unloaded."""
+    maro.reports_machine = False
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    maro.reports_machine = True
+    unload_platforms = hass.config_entries.async_unload_platforms
+
+    async def report_heaters(
+        entry: MockConfigEntry, platforms: Iterable[Platform]
+    ) -> bool:
+        """Answer after the platforms are gone, but before the entry is."""
+        unloaded = await unload_platforms(entry, platforms)
+        await entry.runtime_data.status.async_refresh()
+        assert entry.runtime_data.status.data.machine is not None
+        return unloaded
+
+    with patch.object(hass.config_entries, "async_unload_platforms", report_heaters):
+        assert await hass.config_entries.async_unload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(CUP_TRAY) is None
+    assert hass.states.get(PREHEAT) is None
+
+    # They are added by the next setup.
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(CUP_TRAY) is not None
+    assert hass.states.get(PREHEAT) is not None
+
+
 async def test_select_profile(
     hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
 ) -> None:
@@ -664,6 +861,10 @@ async def test_diagnostics_and_unload(
     }
     assert diagnostics["certificate"]["subject"] == "CN=MARO Model 1 REST API"
     assert diagnostics["status"] == "sleeping"
+    assert diagnostics["machine"] == {
+        "heater": {"cup_tray_target": None, "preheat_percent": None},
+        "active_profile": "1/2/3",
+    }
     assert diagnostics["profiles"]["active"] == "1/2/3"
 
     assert await hass.config_entries.async_unload(setup_entry.entry_id)
@@ -768,6 +969,8 @@ async def test_card(
         (ROASTER, "roaster"),
         (COFFEE, "coffee"),
         (PROFILE, "profile"),
+        (CUP_TRAY, "cup_tray"),
+        (PREHEAT, "preheat_progress"),
     ):
         assert registry.async_get(entity_id).translation_key == translation_key
         assert f'"{translation_key}"' in CARD_JS.read_text()

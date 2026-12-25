@@ -46,6 +46,8 @@ from .fake_maro import FakeMaro
 
 STATUS = "sensor.maro_model_1_status"
 PROFILE = "select.maro_model_1_brew_profile"
+CUP_TRAY = "number.maro_model_1_cup_tray"
+PREHEAT = "sensor.maro_model_1_preheating_progress"
 
 pytestmark = pytest.mark.parametrize("follow_events", [True])
 
@@ -78,7 +80,34 @@ async def test_follow_events(
     await until(hass, STATUS, "brewing")
     maro.set_profiles("1/4/5")
     await until(hass, PROFILE, "Turbo")
+    # The status stays the same, only the heaters change.
+    maro.set_status("preheating")
+    await until(hass, PREHEAT, "0")
+    maro.set_preheat_percent(60)
+    await until(hass, PREHEAT, "60")
+    maro.set_cup_tray(50)
+    await until(hass, CUP_TRAY, "50.0")
     assert ("GET", "/api/v1/events") in [r[:2] for r in maro.requests]
+
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+async def test_invalid_profile_keeps_stream(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    maro_port: int,
+    config_entry: MockConfigEntry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Profiles that cannot be read do not cut off the status."""
+    await setup(hass, config_entry)
+    maro.set_profiles("1/4/5", [{"id": "1/4/5"}])
+    maro.set_status("brewing")
+    await until(hass, STATUS, "brewing")
+    assert hass.states.get(PROFILE).state == "Classic"
+    assert "Skipping an invalid profiles event" in caplog.text
+    # Still the same stream.
+    assert [r[:2] for r in maro.requests].count(("GET", "/api/v1/events")) == 1
 
     assert await hass.config_entries.async_unload(config_entry.entry_id)
 

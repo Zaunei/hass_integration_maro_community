@@ -23,6 +23,7 @@ async def async_get_config_entry_diagnostics(
     """Return diagnostics for a config entry."""
     runtime = entry.runtime_data
     info = certificate_info(entry.data[CONF_CERTIFICATE])
+    state = runtime.status.data
     return {
         "entry": async_redact_data(
             {k: v for k, v in entry.data.items() if k != CONF_CERTIFICATE}, TO_REDACT
@@ -36,6 +37,7 @@ async def async_get_config_entry_diagnostics(
             "fingerprint": info.fingerprint,
             "dns_names": info.dns_names,
         },
-        "status": runtime.status.data,
+        "status": state.status,
+        "machine": asdict(state.machine) if state.machine else None,
         "profiles": asdict(runtime.profiles.data) if runtime.profiles.data else None,
     }

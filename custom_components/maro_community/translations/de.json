@@ -65,6 +65,11 @@
     }
   },
   "entity": {
+    "number": {
+      "cup_tray": {
+        "name": "Tassenablage"
+      }
+    },
     "select": {
       "roaster": {
         "name": "Rösterei"
@@ -99,6 +104,9 @@
       }
     },
     "sensor": {
+      "preheat_progress": {
+        "name": "Vorheizfortschritt"
+      },
       "status": {
         "name": "Status",
         "state": {

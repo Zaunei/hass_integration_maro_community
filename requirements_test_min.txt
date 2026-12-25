@@ -4,4 +4,4 @@
 pytest-homeassistant-custom-component==0.13.269
 # The aiodns of that release does not work with pycares 5
 pycares<5
-maro-api==1.0.1
+maro-api==1.1.0

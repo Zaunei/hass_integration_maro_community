@@ -1,6 +1,6 @@
 # MARO Community for Home Assistant
 
-![The MARO Community card showing status, heating and the roaster, coffee and brew profile selects](assets/card-final.png)
+![The MARO Community card showing status, preheating progress, heating, cup tray and the roaster, coffee and brew profile selects](assets/card-final.png)
 
 > [!WARNING]
 > **Unofficial community project, use at your own risk.**
@@ -18,7 +18,7 @@ Community Home Assistant integration for **MARO** espresso machines (**Model 1**
 It uses the machine's local REST API, with no cloud involved, and verifies the trusted TLS certificate on every connection.
 The machine pushes changes to Home Assistant through server-sent events (SSE).
 
-It requires machine firmware **2.2.1 or newer**.
+It requires machine firmware **2.2.1 or newer**, and **2.2.2 or newer** for the cup tray and the preheating progress.
 Older firmware versions are not supported.
 
 The integration uses the domain `maro_community`, so it can run alongside a possible official integration.
@@ -29,7 +29,9 @@ You can add several machines; each one becomes its own device.
 | Entity | Type | What it does |
 | --- | --- | --- |
 | Status | Sensor | What the machine is doing: sleeping, idle, preheating, preheated, brewing, steaming, water tank empty, …, or offline. |
+| Preheating progress | Sensor | How far the machine has heated up, in percent. Unknown while it is not heating up. Needs firmware 2.2.2. |
 | Heating | Switch | On wakes the machine and preheats it for the selected profile, off sends it to sleep. Off while the machine is offline. |
+| Cup tray | Number | The temperature the cup tray is heated to, up to 55 °C. 30 °C, the lowest, switches it off. Needs firmware 2.2.2. |
 | Roaster | Select | Narrows the coffees below to the ones of this roaster. |
 | Coffee | Select | Narrows the profiles below to the ones of this coffee. |
 | Brew profile | Select | The profile the next shot brews with. Attributes show its coffee, roaster and mode. |
@@ -39,7 +41,10 @@ Only picking a brew profile talks to the machine.
 Picking a roaster selects its first coffee, and the brew profile stays empty until you pick one.
 They follow the active profile whenever it changes, whether from Home Assistant or on the machine's touchscreen.
 
-The machine refuses heating and profile changes while it is busy, e.g. while brewing or steaming.
+The machine only reports the cup tray's temperature while it can heat the tray, so **Cup tray** is unknown e.g. while it sleeps, brews or steams.
+You can set it while the machine sleeps; it applies once the machine is awake.
+
+The machine refuses heating, cup tray and profile changes while it is busy, e.g. while brewing or steaming.
 Home Assistant then shows *"The machine is busy"*.
 Try again once the machine is done.
 
@@ -174,7 +179,8 @@ Rename the device to get nicer entity IDs.
 ## Dashboard Card
 
 The device page sorts the entities alphabetically, so it lists *Brew profile* and *Coffee* before *Roaster*.
-The integration ships a card that shows them in the order you browse them: status, heating, then roaster, coffee and brew profile.
+The integration ships a card that shows them in the order you browse them: status, heating and cup tray, then roaster, coffee and brew profile.
+While the machine heats up, it also shows the progress.
 
 1. Restart Home Assistant after installing or updating, and reload the page without the cache (Ctrl+Shift+R or Cmd+Shift+R).
 2. Open *Edit dashboard → Add card*, switch to *By card* and choose **MARO Community**.
@@ -196,9 +202,9 @@ title: Maro Model 1 # optional, defaults to the device name
 
 ## Updates
 
-The integration uses the machine's event stream (SSE) for status and brew profile updates. No configuration is needed.
+The integration uses the machine's event stream (SSE) for status, heating and brew profile updates. No configuration is needed.
 Changes show up immediately, including ones made on the machine's touchscreen, e.g. picking or editing a profile.
-For heating and profile changes made in Home Assistant, the machine also returns the new state directly.
+For heating, cup tray and profile changes made in Home Assistant, the machine also returns the new state directly.
 
 **When the connection is lost**, Home Assistant reconnects on its own, with growing pauses of up to a minute.
 After reconnecting, the machine sends its current state, so no change is missed.
@@ -223,7 +229,7 @@ While the machine refuses the event stream, refreshing does not bring the entiti
 ### Machine switched off when Home Assistant starts
 
 The status is **Offline** right away. Home Assistant checks for recovery every 10 seconds until the machine responds.
-The brew profile is unavailable until the machine answers for the first time.
+The brew profile, the cup tray and the preheating progress are unavailable until the machine answers for the first time.
 
 ## Changing the address or the token
 
@@ -324,6 +330,7 @@ Use the entities above with the standard ones, e.g. `switch.turn_on` and `select
 - **Cannot connect:** make sure the machine is switched on and reachable from Home Assistant, and enter only the address, without `http://` or a port.
 - **The machine rejected the API token:** copy it again from *SYSTEM DATA → SYSTEM INFO → API Token*.
 - **The certificate changed:** this happens after a firmware update or a reset. Home Assistant asks you to re-authenticate; only confirm if you expect it, and compare the fingerprint as described in [Debug](#debug).
+- **Cup tray and preheating progress are missing:** they need machine firmware 2.2.2 or newer, and show up on their own after the update.
 - **Entities are unavailable:** see [Updates](#updates) for when that happens.
 - **The machine refuses the event stream:** a repair issue says so. Check that the machine runs firmware 2.2.1 or newer; Home Assistant retries every minute, see [Updates](#updates).
 - **Debug logs:** add `custom_components.maro_community: debug` and `maro_api: debug` under `logger:` in `configuration.yaml`, or enable debug logging on the integration page, which covers both. You can download diagnostics from the device page.

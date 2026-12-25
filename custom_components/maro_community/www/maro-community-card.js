@@ -1,9 +1,13 @@
 /* MARO Community card: an entities card for one machine, in browsing order. */
 
 const DOMAIN = "maro_community";
+// Rows of entities the machine does not have, e.g. because of its firmware, are
+// left out.
 const ROWS = [
   ["sensor", "status"],
+  ["sensor", "preheat_progress", { onlyWithValue: true }],
   ["switch", "power"],
+  ["number", "cup_tray"],
   "divider",
   ["select", "roaster"],
   ["select", "coffee"],
@@ -40,13 +44,25 @@ class MaroCommunityCard extends HTMLElement {
     );
     return ROWS.flatMap((row) => {
       if (row === "divider") return [{ type: "divider" }];
-      const [domain, translationKey] = row;
+      const [domain, translationKey, { onlyWithValue } = {}] = row;
       const entity = entities.find(
         (e) =>
           e.entity_id.startsWith(`${domain}.`) &&
           e.translation_key === translationKey,
       );
-      return entity ? [{ entity: entity.entity_id }] : [];
+      if (!entity) return [];
+      const entityRow = { entity: entity.entity_id };
+      if (!onlyWithValue) return [entityRow];
+      return [
+        {
+          type: "conditional",
+          conditions: ["unknown", "unavailable"].map((state) => ({
+            entity: entity.entity_id,
+            state_not: state,
+          })),
+          row: entityRow,
+        },
+      ];
     });
   }
 
@@ -65,7 +81,7 @@ class MaroCommunityCard extends HTMLElement {
   }
 
   getCardSize() {
-    return this._card?.getCardSize?.() ?? 8;
+    return this._card?.getCardSize?.() ?? 9;
   }
 
   static getConfigElement() {
@@ -128,5 +144,5 @@ window.customCards.push({
   type: "maro-community-card",
   name: "MARO Community",
   description:
-    "Status, heating and the roaster, coffee and brew profile selects of a MARO machine.",
+    "Status, heating, cup tray and the roaster, coffee and brew profile selects of a MARO machine.",
 });

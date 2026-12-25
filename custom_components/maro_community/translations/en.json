@@ -65,6 +65,11 @@
     }
   },
   "entity": {
+    "number": {
+      "cup_tray": {
+        "name": "Cup tray"
+      }
+    },
     "select": {
       "roaster": {
         "name": "Roaster"
@@ -99,6 +104,9 @@
       }
     },
     "sensor": {
+      "preheat_progress": {
+        "name": "Preheating progress"
+      },
       "status": {
         "name": "Status",
         "state": {
