@@ -351,7 +351,9 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         except MaroError as err:
             LOGGER.warning("Cannot ask %s for its id: %s", self._host, err)
             return
-        await self.async_set_unique_id(info.id)
+        # The discovery of the same machine may still be waiting for the user. Home
+        # Assistant ends it once the entry is created.
+        await self.async_set_unique_id(info.id, raise_on_progress=False)
         self._abort_if_unique_id_configured()
 
     def _async_entry_for_certificate(self, certificate: str) -> ConfigEntry | None:

@@ -721,3 +721,30 @@ def test_zeroconf_manifest_matches_library() -> None:
         ).read_text()
     )
     assert manifest["zeroconf"] == [SERVICE_TYPE]
+
+
+async def test_user_flow_while_discovered(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    maro_port: int,
+    unreachable_hostname: None,
+) -> None:
+    """Set up a machine by hand although its discovery is still waiting."""
+    discovery = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_zeroconf_info()
+    )
+    assert discovery["type"] is FlowResultType.FORM
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: "127.0.0.1"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TOKEN: TOKEN}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == "maro-1234"
+    # The discovery of the same machine is gone.
+    assert hass.config_entries.flow.async_progress_by_handler(DOMAIN) == []

@@ -4,4 +4,6 @@
 pytest-homeassistant-custom-component==0.13.269
 # The aiodns of that release does not work with pycares 5
 pycares<5
-maro-api==1.0.1
+# The version in that release's package_constraints.txt, see requirements_test.txt
+habluetooth==4.0.2
+maro-api==1.1.0

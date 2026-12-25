@@ -1,9 +1,16 @@
 /* MARO Community card: an entities card for one machine, in browsing order. */
 
+// The frontend replaces the custom element registry and HTMLElement while it
+// starts. A card defined before that is lost: "Custom element doesn't exist".
+await customElements.whenDefined("home-assistant");
+
 const DOMAIN = "maro_community";
+// Rows of entities the machine does not have, e.g. because of its firmware, are
+// left out.
 const ROWS = [
-  ["sensor", "status"],
+  ["sensor", "status", { progress: "preheat_progress" }],
   ["switch", "power"],
+  ["number", "cup_tray"],
   "divider",
   ["select", "roaster"],
   ["select", "coffee"],
@@ -38,15 +45,26 @@ class MaroCommunityCard extends HTMLElement {
         entity.device_id === this._config.device_id &&
         entity.platform === DOMAIN,
     );
-    return ROWS.flatMap((row) => {
-      if (row === "divider") return [{ type: "divider" }];
-      const [domain, translationKey] = row;
-      const entity = entities.find(
+    const find = (domain, translationKey) =>
+      entities.find(
         (e) =>
           e.entity_id.startsWith(`${domain}.`) &&
           e.translation_key === translationKey,
-      );
-      return entity ? [{ entity: entity.entity_id }] : [];
+      )?.entity_id;
+    return ROWS.flatMap((row) => {
+      if (row === "divider") return [{ type: "divider" }];
+      const [domain, translationKey, { progress } = {}] = row;
+      const entity = find(domain, translationKey);
+      if (!entity) return [];
+      const progressEntity = progress && find(domain, progress);
+      if (!progressEntity) return [{ entity }];
+      return [
+        {
+          type: "custom:maro-community-progress-row",
+          entity,
+          progress_entity: progressEntity,
+        },
+      ];
     });
   }
 
@@ -65,7 +83,7 @@ class MaroCommunityCard extends HTMLElement {
   }
 
   getCardSize() {
-    return this._card?.getCardSize?.() ?? 8;
+    return this._card?.getCardSize?.() ?? 9;
   }
 
   static getConfigElement() {
@@ -77,6 +95,35 @@ class MaroCommunityCard extends HTMLElement {
       (e) => e.platform === DOMAIN,
     );
     return { device_id: entity?.device_id ?? "" };
+  }
+}
+
+// A sensor row that adds the progress to the state while there is one, e.g.
+// "Preheating · 64%".
+class MaroCommunityProgressRow extends HTMLElement {
+  setConfig(config) {
+    this._config = config;
+    this._row = undefined;
+  }
+
+  set hass(hass) {
+    if (!this._row) {
+      this._row = document.createElement("hui-generic-entity-row");
+      this._row.config = this._config;
+      this.style.display = "block";
+      this.replaceChildren(this._row);
+    }
+    const entity = hass.states[this._config.entity];
+    const progress = hass.states[this._config.progress_entity];
+    this._row.hass = hass;
+    this._row.stateObj = entity;
+    this._row.textContent = [
+      entity,
+      ["unknown", "unavailable"].includes(progress?.state) ? null : progress,
+    ]
+      .filter(Boolean)
+      .map((stateObj) => hass.formatEntityState(stateObj))
+      .join(" · ");
   }
 }
 
@@ -121,6 +168,7 @@ class MaroCommunityCardEditor extends HTMLElement {
 }
 
 customElements.define("maro-community-card", MaroCommunityCard);
+customElements.define("maro-community-progress-row", MaroCommunityProgressRow);
 customElements.define("maro-community-card-editor", MaroCommunityCardEditor);
 
 window.customCards = window.customCards || [];
@@ -128,5 +176,5 @@ window.customCards.push({
   type: "maro-community-card",
   name: "MARO Community",
   description:
-    "Status, heating and the roaster, coffee and brew profile selects of a MARO machine.",
+    "Status, heating, cup tray and the roaster, coffee and brew profile selects of a MARO machine.",
 });

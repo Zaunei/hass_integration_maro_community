@@ -59,11 +59,17 @@
       "cannot_connect": "Verbindung zur Maschine fehlgeschlagen. Prüfe, ob sie eingeschaltet ist.",
       "not_maro_device": "Das gefundene Gerät ist keine unterstützte MARO-Maschine.",
       "already_configured": "Diese Maschine ist bereits eingerichtet.",
+      "already_in_progress": "Diese Maschine wird bereits eingerichtet. Schließe zuerst den anderen Dialog ab oder beende ihn.",
       "reauth_successful": "Erfolgreich neu verbunden.",
       "reconfigure_successful": "Erfolgreich neu konfiguriert."
     }
   },
   "entity": {
+    "number": {
+      "cup_tray": {
+        "name": "Tassenablage"
+      }
+    },
     "select": {
       "roaster": {
         "name": "Rösterei"
@@ -98,6 +104,9 @@
       }
     },
     "sensor": {
+      "preheat_progress": {
+        "name": "Vorheizfortschritt"
+      },
       "status": {
         "name": "Status",
         "state": {

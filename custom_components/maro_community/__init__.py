@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 
 from maro_api import MaroClient, certificate_info
@@ -30,10 +31,13 @@ from .coordinator import (
 )
 
 PLATFORMS: list[Platform] = [
+    Platform.NUMBER,
     Platform.SELECT,
     Platform.SENSOR,
     Platform.SWITCH,
 ]
+
+CARD_PATH = Path(__file__).parent / "www" / "maro-community-card.js"
 
 CERTIFICATE_WARNING = timedelta(days=30)
 
@@ -43,15 +47,12 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Serve the dashboard card and load it in the frontend."""
     await hass.http.async_register_static_paths(
-        [
-            StaticPathConfig(
-                CARD_URL,
-                str(Path(__file__).parent / "www" / "maro-community-card.js"),
-                cache_headers=False,
-            )
-        ]
+        [StaticPathConfig(CARD_URL, str(CARD_PATH), cache_headers=False)]
     )
-    add_extra_js_url(hass, CARD_URL)
+    # Browsers and the frontend's service worker keep the card in their caches,
+    # so a changed card needs a new URL to show up after an update.
+    content = await hass.async_add_executor_job(CARD_PATH.read_bytes)
+    add_extra_js_url(hass, f"{CARD_URL}?v={sha256(content).hexdigest()[:8]}")
     return True
 
 

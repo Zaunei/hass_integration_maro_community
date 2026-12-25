@@ -8,12 +8,11 @@ from maro_api import Action
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN, OFF_STATUSES
+from .const import OFF_STATUSES
 from .coordinator import MaroConfigEntry, MaroStatusCoordinator
-from .entity import MaroEntity
+from .entity import MaroStatusEntity
 
 PARALLEL_UPDATES = 1
 
@@ -27,7 +26,7 @@ async def async_setup_entry(
     async_add_entities([MaroPowerSwitch(entry.runtime_data.status)])
 
 
-class MaroPowerSwitch(MaroEntity[MaroStatusCoordinator], SwitchEntity):
+class MaroPowerSwitch(MaroStatusEntity, SwitchEntity):
     """Wake the machine (preheat) or send it to sleep."""
 
     _attr_translation_key = "power"
@@ -39,7 +38,7 @@ class MaroPowerSwitch(MaroEntity[MaroStatusCoordinator], SwitchEntity):
     @property
     def is_on(self) -> bool:
         """Return whether the machine is awake."""
-        return self.coordinator.data not in OFF_STATUSES
+        return self.coordinator.data.status not in OFF_STATUSES
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Wake the machine; it heats up for the selected profile."""
@@ -48,13 +47,3 @@ class MaroPowerSwitch(MaroEntity[MaroStatusCoordinator], SwitchEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Send the machine to sleep."""
         await self._async_post_action(Action.SLEEP)
-
-    async def _async_post_action(self, action: Action) -> None:
-        """Wake the machine or send it to sleep."""
-        if self.coordinator.offline:
-            # Do not try to reach a machine that is known offline.
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="machine_offline"
-            )
-        status = await self._async_call(self.coordinator.client.post_action(action))
-        self.coordinator.async_set_updated_data(status.status)

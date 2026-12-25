@@ -6,6 +6,11 @@
   "ignorePaths": ["requirements_test_min.txt"],
   "packageRules": [
     {
+      "description": "Has to match the Home Assistant of pytest-homeassistant-custom-component, changed by hand",
+      "matchDepNames": ["habluetooth"],
+      "enabled": false
+    },
+    {
       "description": "The Python versions follow Home Assistant's and are changed with the CI matrix and the venvs, by hand",
       "matchManagers": ["mise"],
       "matchDepNames": ["python"],

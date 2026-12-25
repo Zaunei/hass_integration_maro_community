@@ -16,6 +16,9 @@ from .certs import ServerCertificate
 
 TOKEN = "secret-token"
 READY = {"idle", "sleeping", "preheating", "preheated"}
+# While in one of these statuses, the machine cannot heat the cup tray and
+# reports null instead of its target temperature.
+CUP_TRAY_UNHEATED = {"sleeping", "circulating", "brewing", "steaming"}
 
 
 def server_ssl_context(certificate: ServerCertificate) -> ssl.SSLContext:
@@ -56,6 +59,10 @@ class FakeMaro:
     ssl_context: ssl.SSLContext
     status: str = "sleeping"
     active: str | None = "1/2/3"
+    cup_tray: float = 45
+    preheat_percent: int = 0
+    # False answers like firmware before 2.2.2, without "machine" in the status.
+    reports_machine: bool = True
     machine_id: str = "maro-1234"
     profiles: list[dict[str, Any]] = field(
         default_factory=lambda: [
@@ -128,6 +135,16 @@ class FakeMaro:
         self.status = status
         self._push("status")
 
+    def set_preheat_percent(self, percent: int) -> None:
+        """Heat up further; only reported while preheating."""
+        self.preheat_percent = percent
+        self._push("status")
+
+    def set_cup_tray(self, temperature: float) -> None:
+        """Change the cup tray, as on the machine's screen."""
+        self.cup_tray = 0 if temperature <= 30 else round(temperature)
+        self._push("status")
+
     def set_profiles(
         self, active: str | None, profiles: list[dict[str, Any]] | None = None
     ) -> None:
@@ -138,7 +155,19 @@ class FakeMaro:
         self._push("profiles")
 
     def _status_body(self) -> dict[str, Any]:
-        return {"status": self.status, "update": None}
+        body: dict[str, Any] = {"status": self.status, "update": None}
+        if self.reports_machine:
+            heating_up = self.status == "preheating"
+            body["machine"] = {
+                "heater": {
+                    "cup_tray_target": None
+                    if self.status in CUP_TRAY_UNHEATED
+                    else self.cup_tray,
+                    "preheat_percent": self.preheat_percent if heating_up else None,
+                },
+                "active_profile": self.active,
+            }
+        return body
 
     def _profiles_body(self) -> dict[str, Any]:
         return {"active": self.active, "profiles": self.profiles}
@@ -186,12 +215,24 @@ class FakeMaro:
 
     async def _post_action(self, request: web.Request) -> web.Response:
         body = await request.json()
-        if body.get("action") not in ("preheat", "sleep"):
+        actions = {"preheat", "sleep"}
+        if self.reports_machine:
+            actions.add("set_cup_tray")
+        if body.get("action") not in actions:
+            raise web.HTTPBadRequest
+        temperature = (body.get("data") or {}).get("temperature")
+        if body["action"] == "set_cup_tray" and (
+            not isinstance(temperature, (int, float)) or temperature > 55
+        ):
             raise web.HTTPBadRequest
         if self.status not in READY:
             raise web.HTTPConflict
+        if body["action"] == "set_cup_tray":
+            self.set_cup_tray(temperature)
+            return self._status()
         if body["action"] == "preheat" and self.status == "sleeping":
             self.status = "preheating"
+            self.preheat_percent = 0
         elif body["action"] == "sleep":
             self.status = "sleeping"
         self._push("status")

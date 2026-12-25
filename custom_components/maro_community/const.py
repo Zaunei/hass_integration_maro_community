@@ -45,6 +45,11 @@ OFFLINE_AFTER: Final = timedelta(minutes=2)
 # The machine's certificate is issued for this name, not for its address.
 CERT_HOSTNAME: Final = "maro-api"
 
+# The cup tray's temperatures in °C. The machine switches it off at this one and
+# below, and refuses more than the maximum.
+CUP_TRAY_OFF: Final = 30
+CUP_TRAY_MAX: Final = 55
+
 STATUSES: Final = [status.value for status in MachineStatus]
 
 # Not reported by the machine: it has not answered for OFFLINE_AFTER.
