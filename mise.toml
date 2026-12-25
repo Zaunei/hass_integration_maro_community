@@ -20,7 +20,7 @@ _.python.venv = { path = ".venv", create = true, python = "3.14", uv_create_args
 description = "Create .venv (Python 3.14) and install test dependencies, like the 'latest' CI job"
 run = "uv pip install -r requirements_test.txt"
 
-# Optional locally: CI runs it on every push. Worth running before a release or
+# Optional locally: CI runs it on every pull request. Worth running before a release or
 # when using a Home Assistant API that may be newer than the minimum version.
 [tasks.setup-min]
 description = "Create .venv-min (Python 3.13) and install the minimum supported test dependencies"

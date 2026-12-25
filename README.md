@@ -384,8 +384,12 @@ This way they cover the certificate pinning end to end.
 Run `mise run release` on `main`.
 It asks for the new version, sets it in `custom_components/maro_community/manifest.json`, commits, tags `v<version>` and pushes.
 
-The *Release* workflow then runs Validate and Tests, checks that the tag matches the manifest version and creates the GitHub release with generated notes.
+The *Release* workflow then makes sure that Validate and Tests passed, checks that the tag matches the manifest version and creates the GitHub release with generated notes.
 The Marketplace (HACS) offers the latest release to users.
+
+Validate and Tests run on pull requests.
+On `main` and for releases, the *Checks* workflow only repeats them if they haven't passed on the same content yet, ignoring the version in the manifest.
+To run them anyway, start *Validate* or *Tests* by hand on the *Actions* tab.
 
 To try a version first, answer `y` to the pre-release question.
 It publishes `vX.Y.Z-beta.N` as a GitHub pre-release, which HACS only offers to users who enable *Include pre-releases* for the repository.
