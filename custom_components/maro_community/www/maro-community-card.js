@@ -1,5 +1,9 @@
 /* MARO Community card: an entities card for one machine, in browsing order. */
 
+// The frontend replaces the custom element registry and HTMLElement while it
+// starts. A card defined before that is lost: "Custom element doesn't exist".
+await customElements.whenDefined("home-assistant");
+
 const DOMAIN = "maro_community";
 // Rows of entities the machine does not have, e.g. because of its firmware, are
 // left out.
