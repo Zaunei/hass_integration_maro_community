@@ -10,7 +10,7 @@ const DOMAIN = "maro_community";
 const ROWS = [
   ["sensor", "status", { progress: "preheat_progress" }],
   ["switch", "power"],
-  ["number", "cup_tray"],
+  ["number", "cup_tray", { type: "custom:maro-community-off-number-row" }],
   "divider",
   ["select", "roaster"],
   ["select", "coffee"],
@@ -53,11 +53,11 @@ class MaroCommunityCard extends HTMLElement {
       )?.entity_id;
     return ROWS.flatMap((row) => {
       if (row === "divider") return [{ type: "divider" }];
-      const [domain, translationKey, { progress } = {}] = row;
+      const [domain, translationKey, { progress, type } = {}] = row;
       const entity = find(domain, translationKey);
       if (!entity) return [];
       const progressEntity = progress && find(domain, progress);
-      if (!progressEntity) return [{ entity }];
+      if (!progressEntity) return [type ? { type, entity } : { entity }];
       return [
         {
           type: "custom:maro-community-progress-row",
@@ -127,6 +127,74 @@ class MaroCommunityProgressRow extends HTMLElement {
   }
 }
 
+// The frontend's own number row, but it shows "Off" instead of the lowest value,
+// at which the machine switches the cup tray off, and "–" while the machine does
+// not tell the temperature, e.g. asleep. Only a style covers the text: the slider
+// stays the original one, and if a future frontend changes the row's markup, the
+// original text shows again.
+class MaroCommunityOffNumberRow extends HTMLElement {
+  setConfig(config) {
+    this._config = config;
+    this._row = undefined;
+    this._text = undefined;
+    this._sheet = new CSSStyleSheet();
+    this.style.display = "block";
+    if (this._hass) this._build();
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (first && this._config) this._build();
+    if (this._row) this._row.hass = hass;
+    this._update();
+  }
+
+  async _build() {
+    const config = this._config;
+    const sheet = this._sheet;
+    const helpers = await window.loadCardHelpers();
+    if (config !== this._config) return;
+    const row = helpers.createRowElement({ entity: config.entity });
+    row.hass = this._hass;
+    this._row = row;
+    this.replaceChildren(row);
+    // The row is loaded on demand, and has a shadow root once it has rendered.
+    await customElements.whenDefined(row.localName);
+    await row.updateComplete;
+    if (!row.shadowRoot) return;
+    row.shadowRoot.adoptedStyleSheets = [
+      ...row.shadowRoot.adoptedStyleSheets,
+      sheet,
+    ];
+  }
+
+  _update() {
+    if (!this._sheet) return;
+    const stateObj = this._hass.states[this._config.entity];
+    const off =
+      stateObj && Number(stateObj.state) === Number(stateObj.attributes.min);
+    let text = "";
+    if (stateObj?.state === "unknown") {
+      text = "–";
+    } else if (off) {
+      text =
+        this._hass.localize("component.switch.entity_component._.state.off") ||
+        "Off";
+    }
+    if (text === this._text) return;
+    this._text = text;
+    this._sheet.replaceSync(
+      text &&
+        `.state { font-size: 0; }
+         .state::after {
+           content: ${JSON.stringify(text)};
+           font-size: var(--ha-font-size-m, 14px);
+         }`,
+    );
+  }
+}
+
 class MaroCommunityCardEditor extends HTMLElement {
   setConfig(config) {
     this._config = config;
@@ -169,6 +237,10 @@ class MaroCommunityCardEditor extends HTMLElement {
 
 customElements.define("maro-community-card", MaroCommunityCard);
 customElements.define("maro-community-progress-row", MaroCommunityProgressRow);
+customElements.define(
+  "maro-community-off-number-row",
+  MaroCommunityOffNumberRow,
+);
 customElements.define("maro-community-card-editor", MaroCommunityCardEditor);
 
 window.customCards = window.customCards || [];

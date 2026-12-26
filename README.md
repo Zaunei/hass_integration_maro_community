@@ -181,6 +181,7 @@ Rename the device to get nicer entity IDs.
 The device page sorts the entities alphabetically, so it lists *Brew profile* and *Coffee* before *Roaster*.
 The integration ships a card that shows them in the order you browse them: status, heating and cup tray, then roaster, coffee and brew profile.
 While the machine heats up, the status also shows the progress, e.g. *Preheating · 64%*.
+A cup tray that is switched off shows *Off* instead of 30 °C, and *–* while the machine does not report its temperature.
 
 1. Restart Home Assistant after installing or updating, and reload the page without the cache (Ctrl+Shift+R or Cmd+Shift+R).
 2. Open *Edit dashboard → Add card*, switch to *By card* and choose **MARO Community**.
