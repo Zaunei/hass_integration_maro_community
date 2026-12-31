@@ -250,6 +250,26 @@ async def test_faulty(
     await until(hass, PROFILE, "Classic")
 
 
+async def test_faulty_explained_by_bad_answer(
+    hass: HomeAssistant,
+    maro_port: int,
+    config_entry: MockConfigEntry,
+    events: ScriptedEvents,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A faulty machine that then does not answer is still explained as faulty."""
+    await setup(hass, config_entry)
+    await events.send(hass, Connected(), status("idle"), Disconnected(BAD_ANSWER))
+    with answers(BAD_ANSWER):
+        await after(hass, freezer, GRACE_PERIOD)
+    with answers(NO_ANSWER) as call:
+        await after(hass, freezer, POLL_INTERVAL)
+    call.assert_called_once()
+    reason = config_entry.runtime_data.status.last_exception
+    assert reason.translation_key == "cannot_connect"
+    assert reason.translation_placeholders == {"error": "invalid"}
+
+
 async def test_offline_by_refresh_then_stream_lost(
     hass: HomeAssistant,
     maro_port: int,
@@ -459,6 +479,25 @@ async def test_locked_out_while_asking(
     reason = config_entry.runtime_data.status.last_exception.translation_key
     certificate = isinstance(error, MaroCertificateError)
     assert reason == ("certificate_mismatch" if certificate else "invalid_auth")
+
+
+@pytest.mark.usefixtures("maro_port")
+async def test_locked_out_keeps_first_reason(
+    hass: HomeAssistant, config_entry: MockConfigEntry, events: ScriptedEvents
+) -> None:
+    """A token rejected after the certificate does not hide the certificate."""
+    await setup(hass, config_entry)
+    await events.send(hass, Connected(), status("idle"))
+
+    async def fetch() -> Status:
+        await events.send(hass, MaroCertificateError("another"))
+        raise MaroAuthError("401", 401)
+
+    with patch.object(MaroClient, "get_status", side_effect=fetch):
+        await config_entry.runtime_data.status.async_refresh()
+    reason = config_entry.runtime_data.status.last_exception
+    assert reason.translation_key == "certificate_mismatch"
+    assert reauth_sources(hass) == [SOURCE_REAUTH]
 
 
 @pytest.fixture

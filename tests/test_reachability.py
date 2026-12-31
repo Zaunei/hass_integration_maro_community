@@ -283,3 +283,81 @@ def test_meaning_of_failures(
 def test_stream_ended_without_error() -> None:
     """A stream that just ended is lost."""
     assert outcome(follow([*UP, (5, (Source.STREAM, None))])) == LOSES_STREAM
+
+
+ANOTHER_CERTIFICATE = MaroCertificateError("another")
+
+
+@pytest.mark.parametrize(
+    ("script", "reachability", "error"),
+    [
+        pytest.param(
+            [
+                *UP,
+                (5, (Source.STREAM, ANOTHER_CERTIFICATE)),
+                (6, (Source.ACTION, REJECTED)),
+            ],
+            LOCKED_OUT,
+            ANOTHER_CERTIFICATE,
+            id="locked out keeps its first reason",
+        ),
+        pytest.param(
+            [*IS_FAULTY, (130, NOT_ANSWERED)],
+            FAULTY,
+            BAD_ANSWER,
+            id="no answer does not explain faulty",
+        ),
+        pytest.param(
+            [*IS_FAULTY, (130, STREAM_REFUSED), (140, CONNECTED)],
+            FAULTY,
+            BAD_ANSWER,
+            id="faulty again after a refusal",
+        ),
+        pytest.param([*IS_FAULTY, (130, ANSWERED)], ONLINE, None, id="online again"),
+        pytest.param(
+            [*UP, (5, ANSWERED_BADLY)], ONLINE, None, id="nothing during grace"
+        ),
+        pytest.param(
+            [*UP, (5, ANSWERED_BADLY), (5 + GRACE, NOT_ANSWERED)],
+            OFFLINE,
+            NO_ANSWER,
+            id="the failure after grace explains",
+        ),
+        pytest.param(
+            [*IS_FAULTY, (130, NOT_ANSWERED), (140, (Source.STATUS, NOT_FOUND))],
+            FAULTY,
+            NOT_FOUND,
+            id="faulty shows the last bad answer",
+        ),
+        pytest.param(
+            [*IS_FAULTY, (130, NOT_ANSWERED), (250, NOT_ANSWERED)],
+            OFFLINE,
+            NO_ANSWER,
+            id="offline after faulty",
+        ),
+        pytest.param(
+            [
+                *UP,
+                (5, STREAM_REFUSED),
+                (6, (Source.STREAM, MaroResponseError("400", 400))),
+                (7, ANSWERED_BADLY),
+            ],
+            REFUSED,
+            NOT_FOUND,
+            id="refused keeps its first reason",
+        ),
+        pytest.param(
+            [*UP, (5, STREAM_REFUSED), (6, TOKEN_REJECTED), (7, ANSWERED_BADLY)],
+            LOCKED_OUT,
+            REJECTED,
+            id="locked out after a refusal",
+        ),
+    ],
+)
+def test_explanation(
+    script: Script, reachability: Reachability, error: MaroError | None
+) -> None:
+    """Explain the conclusion with a failure that supports it."""
+    policy = follow(script)
+    assert policy.reachability is reachability
+    assert policy.error is error

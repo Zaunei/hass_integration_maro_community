@@ -113,9 +113,11 @@ class ReachabilityPolicy:
     def __init__(self) -> None:
         """Start without knowing anything about the machine."""
         # Online, offline or faulty; being refused or locked out overrides it.
+        # Each has its own error, as the condition may show again.
         self._condition = Reachability.ONLINE
+        self._condition_error: MaroError | None = None
         self._override: Reachability | None = None
-        self._error: MaroError | None = None
+        self._override_error: MaroError | None = None
         self._judged = False
         self._doubt_since: datetime | None = None
         self._stream_lost_at: datetime | None = None
@@ -128,8 +130,14 @@ class ReachabilityPolicy:
 
     @property
     def error(self) -> MaroError | None:
-        """Return the latest error that counted, to explain why it is not online."""
-        return self._error
+        """Return the error that explains why the machine is not online.
+
+        Offline and faulty are explained by the last failure that supports them,
+        being refused or locked out by the first.
+        """
+        if self._override is not None:
+            return self._override_error
+        return self._condition_error
 
     @property
     def ask_at(self) -> datetime | None:
@@ -141,6 +149,7 @@ class ReachabilityPolicy:
         if self._override is not None:
             return
         self._condition = Reachability.ONLINE
+        self._condition_error = None
         self._judged = True
         self._doubt_since = None
         self._plan(now)
@@ -157,20 +166,17 @@ class ReachabilityPolicy:
         """Take a failure; a stream may also end without an error."""
         match _meaning(source, error):
             case _Meaning.LOCKED_OUT:
-                self._error = error
-                self._override_by(Reachability.LOCKED_OUT)
+                if self._override is not Reachability.LOCKED_OUT:
+                    self._override_by(Reachability.LOCKED_OUT, error)
             case _Meaning.STREAM_REFUSED:
                 if self._override is None:
-                    self._error = error
-                    self._override_by(Reachability.REFUSED)
+                    self._override_by(Reachability.REFUSED, error)
             case _Meaning.STREAM_LOST:
                 self._stream_lost(now)
             case _Meaning.NOT_ANSWERED:
-                self._error = error
-                self._status_failed(Reachability.OFFLINE, now)
+                self._status_failed(Reachability.OFFLINE, error, now)
             case _Meaning.ANSWERED_BADLY:
-                self._error = error
-                self._status_failed(Reachability.FAULTY, now)
+                self._status_failed(Reachability.FAULTY, error, now)
 
     def _stream_lost(self, now: datetime) -> None:
         if self._override is not None or self._stream_lost_at is not None:
@@ -180,7 +186,9 @@ class ReachabilityPolicy:
             self._doubt_since = now
         self._plan(now)
 
-    def _status_failed(self, failure: Reachability, now: datetime) -> None:
+    def _status_failed(
+        self, failure: Reachability, error: MaroError | None, now: datetime
+    ) -> None:
         if self._override is not None:
             return
         if failure is self._condition:
@@ -193,11 +201,14 @@ class ReachabilityPolicy:
         elif now - self._doubt_since >= GRACE_PERIOD:
             self._condition = failure
             self._doubt_since = None
+        if failure is self._condition:
+            self._condition_error = error
         self._judged = True
         self._plan(now)
 
-    def _override_by(self, override: Reachability) -> None:
+    def _override_by(self, override: Reachability, error: MaroError | None) -> None:
         self._override = override
+        self._override_error = error
         self._doubt_since = None
         self._stream_lost_at = None
         self._ask_at = None
