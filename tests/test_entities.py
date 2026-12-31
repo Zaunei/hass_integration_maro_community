@@ -754,7 +754,7 @@ async def test_token_revoked(
 ) -> None:
     """Start a reauth when an action is rejected for the token."""
     maro.requests.clear()
-    setup_entry.runtime_data.client._token = "revoked"
+    maro.revoke_token()
     with pytest.raises(HomeAssistantError) as err:
         await hass.services.async_call(
             SWITCH_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: POWER}, blocking=True

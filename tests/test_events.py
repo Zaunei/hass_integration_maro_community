@@ -471,6 +471,54 @@ def refused_issue(hass: HomeAssistant, entry: MockConfigEntry) -> Any:
     )
 
 
+async def test_machine_rejects_token_for_stream(
+    hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
+) -> None:
+    """A 401 for the stream asks the user to reconnect."""
+    maro.turn_stream_away(401)
+    await setup(hass, config_entry)
+    await until(hass, STATUS, STATE_UNAVAILABLE)
+    await hass.async_block_till_done()
+    assert hass.states.get(PROFILE).state == STATE_UNAVAILABLE
+    assert reauth_sources(hass) == [SOURCE_REAUTH]
+    assert refused_issue(hass, config_entry) is None
+
+
+async def test_machine_refuses_stream(
+    hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
+) -> None:
+    """A 404 for the stream raises a repair issue, not a reauth."""
+    maro.turn_stream_away(404)
+    await setup(hass, config_entry)
+    await until(hass, STATUS, STATE_UNAVAILABLE)
+    await hass.async_block_till_done()
+    assert hass.states.get(PROFILE).state == STATE_UNAVAILABLE
+    assert refused_issue(hass, config_entry) is not None
+    assert reauth_sources(hass) == []
+
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+@pytest.mark.usefixtures("maro_port", "retry_now")
+async def test_machine_turns_stream_away_for_now(
+    hass: HomeAssistant, maro: FakeMaro, config_entry: MockConfigEntry
+) -> None:
+    """A 429 for the stream keeps the status."""
+    maro.turn_stream_away(429)
+    await setup(hass, config_entry)
+    # Trying again means that the first answer was handled.
+    async with asyncio.timeout(5):
+        while [r[:2] for r in maro.requests].count(("GET", "/api/v1/events")) < 2:
+            await asyncio.sleep(0.01)
+    await hass.async_block_till_done()
+    assert hass.states.get(STATUS).state == "sleeping"
+    assert hass.states.get(PROFILE).state == "Classic"
+    assert refused_issue(hass, config_entry) is None
+    assert reauth_sources(hass) == []
+
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
 @pytest.mark.usefixtures("maro_port", "retry_now")
 async def test_stream_refused(
     hass: HomeAssistant,
