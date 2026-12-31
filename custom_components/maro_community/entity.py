@@ -8,9 +8,7 @@ from typing import Any
 from maro_api import (
     Action,
     CupTraySetting,
-    MaroAuthError,
     MaroBusyError,
-    MaroCertificateError,
     MaroError,
     MaroUnreachableError,
 )
@@ -28,7 +26,7 @@ from .coordinator import (
     MaroState,
     MaroStatusCoordinator,
 )
-from .reachability import Reachability
+from .reachability import REJECTIONS, Reachability, Source
 
 
 class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):
@@ -76,27 +74,30 @@ class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):
         """Run an API call and translate its errors for the user."""
         try:
             return await call
-        except MaroBusyError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="machine_busy"
-            ) from err
-        except (MaroAuthError, MaroCertificateError) as err:
-            self._status.async_locked_out(err)
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="reauth_required"
-            ) from err
-        except MaroUnreachableError as err:
-            # May be a weak Wi-Fi rather than a switched off machine, so the
-            # status is left alone and the user is only asked to try again.
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="machine_unreachable"
-            ) from err
         except MaroError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="communication_error",
-                translation_placeholders={"error": str(err)},
-            ) from err
+            self._status.async_failed(Source.ACTION, err)
+            raise _action_error(err) from err
+
+
+def _action_error(err: MaroError) -> HomeAssistantError:
+    """Tell the user why an action failed."""
+    placeholders = None
+    if isinstance(err, MaroBusyError):
+        key = "machine_busy"
+    elif isinstance(err, REJECTIONS):
+        key = "reauth_required"
+    elif isinstance(err, MaroUnreachableError):
+        # May be a weak Wi-Fi rather than a switched off machine, so the user is
+        # only asked to try again.
+        key = "machine_unreachable"
+    else:
+        key = "communication_error"
+        placeholders = {"error": str(err)}
+    return HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key=key,
+        translation_placeholders=placeholders,
+    )
 
 
 class MaroStatusEntity(MaroEntity[MaroStatusCoordinator]):

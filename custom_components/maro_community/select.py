@@ -307,7 +307,6 @@ class MaroProfileSelect(MaroBrowseSelect[str]):
         """Make the profile the active one."""
         self._check_online()
         profiles = await self._async_call(self._async_select(self._choices[option]))
-        self._status.async_heard()
         self.coordinator.async_set_updated_data(profiles)
 
     async def _async_select(self, profile_id: str) -> Profiles:

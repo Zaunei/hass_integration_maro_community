@@ -10,7 +10,14 @@ from unittest.mock import MagicMock, patch
 
 from aiohttp import ClientSession
 from freezegun.api import FrozenDateTimeFactory
-from maro_api import MaroAuthError, MaroClient, MaroConnectionError, MaroNotFoundError
+from maro_api import (
+    MaroAuthError,
+    MaroClient,
+    MaroConnectionError,
+    MaroError,
+    MaroNotFoundError,
+    MaroResponseError,
+)
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -23,7 +30,7 @@ from custom_components.maro_community.const import (
 from custom_components.maro_community.diagnostics import (
     async_get_config_entry_diagnostics,
 )
-from custom_components.maro_community.reachability import GRACE_PERIOD
+from custom_components.maro_community.reachability import GRACE_PERIOD, Source
 from custom_components.maro_community.select import _unique
 from homeassistant.components.number import (
     ATTR_VALUE,
@@ -445,17 +452,17 @@ async def test_cup_tray_busy(
 
 
 @pytest.mark.parametrize(
-    ("report", "key"),
+    ("error", "key"),
     [
-        ("async_stream_refused", "machine_unavailable"),
-        ("async_locked_out", "reauth_required"),
+        (MaroResponseError("404", 404), "machine_unavailable"),
+        (MaroAuthError("401", 401), "reauth_required"),
     ],
 )
 async def test_action_while_unavailable(
     hass: HomeAssistant,
     maro: FakeMaro,
     setup_entry: MockConfigEntry,
-    report: str,
+    error: MaroError,
     key: str,
 ) -> None:
     """Do not tell the user to switch on a machine that is not offline.
@@ -463,7 +470,7 @@ async def test_action_while_unavailable(
     Home Assistant skips actions of unavailable entities, so this is only seen
     if the machine becomes unavailable after that check.
     """
-    getattr(setup_entry.runtime_data.status, report)(MaroConnectionError("no"))
+    setup_entry.runtime_data.status.async_failed(Source.STREAM, error)
     entity = hass.data["entity_components"][SWITCH_DOMAIN].get_entity(POWER)
     maro.requests.clear()
     with pytest.raises(ServiceValidationError) as err:

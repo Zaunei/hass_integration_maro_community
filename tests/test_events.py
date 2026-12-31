@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from freezegun.api import FrozenDateTimeFactory
 from maro_api import (
@@ -34,7 +34,11 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.maro_community.const import DOMAIN
 from custom_components.maro_community.coordinator import MaroState
-from custom_components.maro_community.reachability import GRACE_PERIOD, POLL_INTERVAL
+from custom_components.maro_community.reachability import (
+    GRACE_PERIOD,
+    POLL_INTERVAL,
+    Source,
+)
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
@@ -517,6 +521,78 @@ async def test_machine_turns_stream_away_for_now(
     assert reauth_sources(hass) == []
 
     assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+@pytest.mark.usefixtures("maro_port", "retry_now")
+async def test_machine_refuses_stream_then_rejects_token(
+    hass: HomeAssistant, maro: FakeMaro, config_entry: MockConfigEntry
+) -> None:
+    """Only the problem the user has to solve is shown."""
+    maro.turn_stream_away(404)
+    await setup(hass, config_entry)
+    await until(hass, STATUS, STATE_UNAVAILABLE)
+    assert refused_issue(hass, config_entry) is not None
+
+    maro.revoke_token()
+    async with asyncio.timeout(5):
+        while not reauth_sources(hass):
+            await asyncio.sleep(0.01)
+    assert reauth_sources(hass) == [SOURCE_REAUTH]
+    assert refused_issue(hass, config_entry) is None
+    assert hass.states.get(STATUS).state == STATE_UNAVAILABLE
+
+
+@pytest.mark.usefixtures("maro_port", "retry_now")
+@pytest.mark.parametrize("request_name", ["get_status", "get_profiles"])
+async def test_token_rejected_after_stream_refusal(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    events: ScriptedEvents,
+    request_name: str,
+) -> None:
+    """A late rejection clears the repair issue, whichever request it hits."""
+    await setup(hass, config_entry)
+    runtime = config_entry.runtime_data
+    await events.send(hass, Connected(), status("idle"))
+
+    async def fetch() -> None:
+        await events.send(hass, MaroNotFoundError("404", 404))
+        assert refused_issue(hass, config_entry) is not None
+        raise MaroAuthError("401", 401)
+
+    coordinator = runtime.status if request_name == "get_status" else runtime.profiles
+    with patch.object(MaroClient, request_name, side_effect=fetch):
+        await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert refused_issue(hass, config_entry) is None
+    assert reauth_sources(hass) == [SOURCE_REAUTH]
+
+
+@pytest.mark.usefixtures("maro_port")
+async def test_failed_action_while_asking(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    events: ScriptedEvents,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """An unanswered action neither changes the status nor asks once more."""
+    await setup(hass, config_entry)
+    await events.send(hass, Connected(), status("idle"), Disconnected(NO_ANSWER))
+    coordinator = config_entry.runtime_data.status
+    informed = Mock()
+
+    async def fetch() -> Status:
+        config_entry.async_on_unload(coordinator.async_add_listener(informed))
+        coordinator.async_failed(Source.ACTION, NO_ANSWER)
+        informed.assert_not_called()
+        async_fire_time_changed(hass)
+        await asyncio.sleep(0)
+        return IDLE
+
+    with patch.object(MaroClient, "get_status", side_effect=fetch) as call:
+        await after(hass, freezer, GRACE_PERIOD)
+    call.assert_called_once()
+    assert hass.states.get(STATUS).state == "idle"
 
 
 @pytest.mark.usefixtures("maro_port", "retry_now")

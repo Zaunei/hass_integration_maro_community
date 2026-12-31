@@ -8,6 +8,16 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from maro_api import (
+    MaroAuthError,
+    MaroBusyError,
+    MaroCertificateError,
+    MaroConnectionError,
+    MaroError,
+    MaroNotFoundError,
+    MaroResponseError,
+    MaroUnreachableError,
+)
 import pytest
 
 from custom_components.maro_community.reachability import (
@@ -15,6 +25,7 @@ from custom_components.maro_community.reachability import (
     POLL_INTERVAL,
     Reachability,
     ReachabilityPolicy,
+    Source,
 )
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
@@ -27,23 +38,46 @@ FAULTY = Reachability.FAULTY
 REFUSED = Reachability.REFUSED
 LOCKED_OUT = Reachability.LOCKED_OUT
 
-type Script = list[tuple[int, str]]
+NO_ANSWER = MaroUnreachableError("timeout")
+BAD_ANSWER = MaroConnectionError("invalid")
+REJECTED = MaroAuthError("401", 401)
+NOT_FOUND = MaroResponseError("404", 404)
 
-UP: Script = [(0, "answered"), (0, "stream_connected")]
-LOST: Script = [*UP, (0, "stream_lost")]
-IS_OFFLINE: Script = [*LOST, (GRACE, "not_answered")]
-IS_FAULTY: Script = [*LOST, (GRACE, "answered_badly")]
+# Either a good event, or a failure with its source and error.
+type Event = str | tuple[Source, MaroError | None]
+type Script = list[tuple[int, Event]]
+
+ANSWERED = "answered"
+CONNECTED = "connected"
+NOT_ANSWERED = (Source.STATUS, NO_ANSWER)
+ANSWERED_BADLY = (Source.STATUS, BAD_ANSWER)
+STREAM_LOST = (Source.STREAM, None)
+STREAM_REFUSED = (Source.STREAM, NOT_FOUND)
+TOKEN_REJECTED = (Source.STREAM, REJECTED)
+
+UP: Script = [(0, ANSWERED), (0, CONNECTED)]
+LOST: Script = [*UP, (0, STREAM_LOST)]
+IS_OFFLINE: Script = [*LOST, (GRACE, NOT_ANSWERED)]
+IS_FAULTY: Script = [*LOST, (GRACE, ANSWERED_BADLY)]
 
 
-def run(script: Script) -> tuple[Reachability, int | None]:
-    """Return the reachability and when to ask next, after the script."""
+def follow(script: Script) -> ReachabilityPolicy:
+    """Return the policy after the script."""
     policy = ReachabilityPolicy()
     for seconds, event in script:
-        method = getattr(policy, event)
-        if event in ("stream_refused", "locked_out"):
-            method()
+        now = START + timedelta(seconds=seconds)
+        if event == ANSWERED:
+            policy.answered(now)
+        elif event == CONNECTED:
+            policy.stream_connected(now)
         else:
-            method(START + timedelta(seconds=seconds))
+            source, error = event
+            policy.failed(source, error, now)
+    return policy
+
+
+def outcome(policy: ReachabilityPolicy) -> tuple[Reachability, int | None]:
+    """Return the reachability and when to ask next."""
     ask_at = policy.ask_at
     return (
         policy.reachability,
@@ -57,15 +91,15 @@ def run(script: Script) -> tuple[Reachability, int | None]:
         pytest.param([], ONLINE, None, id="nothing known"),
         pytest.param(UP, ONLINE, None, id="no polling with a stream"),
         # At startup there is no state worth keeping for a grace period.
-        pytest.param([(0, "not_answered")], OFFLINE, POLL, id="off at startup"),
-        pytest.param([(0, "answered_badly")], FAULTY, POLL, id="faulty at startup"),
+        pytest.param([(0, NOT_ANSWERED)], OFFLINE, POLL, id="off at startup"),
+        pytest.param([(0, ANSWERED_BADLY)], FAULTY, POLL, id="faulty at startup"),
         # A lost stream.
         pytest.param(LOST, ONLINE, GRACE, id="stream lost"),
         pytest.param(
-            [*LOST, (60, "stream_lost")], ONLINE, GRACE, id="lost again, same wait"
+            [*LOST, (60, STREAM_LOST)], ONLINE, GRACE, id="lost again, same wait"
         ),
         pytest.param(
-            [*LOST, (60, "stream_connected"), (60, "answered")],
+            [*LOST, (60, CONNECTED), (60, ANSWERED)],
             ONLINE,
             None,
             id="stream back in time",
@@ -73,67 +107,67 @@ def run(script: Script) -> tuple[Reachability, int | None]:
         pytest.param(IS_OFFLINE, OFFLINE, GRACE + POLL, id="no answer after grace"),
         pytest.param(IS_FAULTY, FAULTY, GRACE + POLL, id="bad answer after grace"),
         pytest.param(
-            [*LOST, (GRACE, "answered")],
+            [*LOST, (GRACE, ANSWERED)],
             ONLINE,
             GRACE + POLL,
             id="answers without a stream, keep asking",
         ),
         pytest.param(
-            [*LOST, (110, "answered")], ONLINE, GRACE, id="answered during grace"
+            [*LOST, (110, ANSWERED)], ONLINE, GRACE, id="answered during grace"
         ),
         pytest.param(
-            [*LOST, (110, "answered"), (GRACE, "not_answered")],
+            [*LOST, (110, ANSWERED), (GRACE, NOT_ANSWERED)],
             ONLINE,
             GRACE + POLL,
             id="an answer during grace restarts the doubt",
         ),
         pytest.param(
-            [*LOST, (GRACE, "answered"), (130, "not_answered"), (250, "not_answered")],
+            [*LOST, (GRACE, ANSWERED), (130, NOT_ANSWERED), (250, NOT_ANSWERED)],
             OFFLINE,
             250 + POLL,
             id="switched off while the stream is still lost",
         ),
         # Failed refreshes while the stream looks fine.
-        pytest.param([*UP, (5, "answered_badly")], ONLINE, 5 + GRACE, id="one failure"),
+        pytest.param([*UP, (5, ANSWERED_BADLY)], ONLINE, 5 + GRACE, id="one failure"),
         pytest.param(
-            [*UP, *[(second, "answered_badly") for second in range(5, 15)]],
+            [*UP, *[(second, ANSWERED_BADLY) for second in range(5, 15)]],
             ONLINE,
             5 + GRACE,
             id="many quick failures count as one",
         ),
         pytest.param(
-            [*UP, (5, "not_answered"), (60, "answered")],
+            [*UP, (5, NOT_ANSWERED), (60, ANSWERED)],
             ONLINE,
             None,
             id="a good answer ends the doubt",
         ),
         pytest.param(
-            [*UP, (5, "not_answered"), (5 + GRACE, "answered_badly")],
+            [*UP, (5, NOT_ANSWERED), (5 + GRACE, ANSWERED_BADLY)],
             FAULTY,
             5 + GRACE + POLL,
             id="the answer after grace decides",
         ),
         pytest.param(
-            [*UP, (5, "not_answered"), (60, "stream_lost")],
+            [*UP, (5, NOT_ANSWERED), (60, STREAM_LOST)],
             ONLINE,
             5 + GRACE,
             id="losing the stream does not extend the grace period",
         ),
         # Between offline and faulty.
         pytest.param(
-            [*IS_OFFLINE, (130, "answered_badly")],
+            [*IS_OFFLINE, (130, ANSWERED_BADLY)],
             OFFLINE,
             130 + POLL,
             id="offline, one bad answer",
         ),
         pytest.param(
-            [*IS_OFFLINE, (130, "answered_badly"), (250, "answered_badly")],
+            [*IS_OFFLINE, (130, ANSWERED_BADLY), (250, ANSWERED_BADLY)],
             FAULTY,
             250 + POLL,
             id="offline to faulty",
         ),
         pytest.param(
-            [*IS_FAULTY, (130, "not_answered"), (250, "not_answered")],
+            [*IS_FAULTY, (130, NOT_ANSWERED), (250, NOT_ANSWERED)],
             OFFLINE,
             250 + POLL,
             id="faulty to offline",
@@ -141,49 +175,49 @@ def run(script: Script) -> tuple[Reachability, int | None]:
         pytest.param(
             [
                 *IS_FAULTY,
-                (130, "not_answered"),
-                (140, "answered_badly"),
-                (250, "not_answered"),
+                (130, NOT_ANSWERED),
+                (140, ANSWERED_BADLY),
+                (250, NOT_ANSWERED),
             ],
             FAULTY,
             250 + POLL,
             id="only an unbroken change counts",
         ),
         pytest.param(
-            [*IS_OFFLINE, (125, "stream_connected"), (125, "answered")],
+            [*IS_OFFLINE, (125, CONNECTED), (125, ANSWERED)],
             ONLINE,
             None,
             id="back with the stream",
         ),
         # Refused and locked out override everything else.
-        pytest.param([*UP, (5, "stream_refused")], REFUSED, None, id="refused"),
+        pytest.param([*UP, (5, STREAM_REFUSED)], REFUSED, None, id="refused"),
         pytest.param(
             [
                 *IS_OFFLINE,
-                (130, "stream_refused"),
-                (140, "answered"),
-                (150, "not_answered"),
-                (160, "stream_lost"),
+                (130, STREAM_REFUSED),
+                (140, ANSWERED),
+                (150, NOT_ANSWERED),
+                (160, STREAM_LOST),
             ],
             REFUSED,
             None,
             id="nothing but the stream ends a refusal",
         ),
         pytest.param(
-            [*UP, (5, "stream_refused"), (6, "stream_connected"), (6, "answered")],
+            [*UP, (5, STREAM_REFUSED), (6, CONNECTED), (6, ANSWERED)],
             ONLINE,
             None,
             id="stream accepted again",
         ),
-        pytest.param([*LOST, (5, "locked_out")], LOCKED_OUT, None, id="locked out"),
+        pytest.param([*LOST, (5, TOKEN_REJECTED)], LOCKED_OUT, None, id="locked out"),
         pytest.param(
             [
                 *UP,
-                (5, "stream_refused"),
-                (6, "locked_out"),
-                (7, "stream_refused"),
-                (8, "stream_connected"),
-                (9, "answered"),
+                (5, STREAM_REFUSED),
+                (6, TOKEN_REJECTED),
+                (7, STREAM_REFUSED),
+                (8, CONNECTED),
+                (9, ANSWERED),
             ],
             LOCKED_OUT,
             None,
@@ -193,4 +227,59 @@ def run(script: Script) -> tuple[Reachability, int | None]:
 )
 def test_policy(script: Script, reachability: Reachability, ask_at: int | None) -> None:
     """Conclude the reachability and when to ask the machine."""
-    assert run(script) == (reachability, ask_at)
+    assert outcome(follow(script)) == (reachability, ask_at)
+
+
+# What failing twice, a grace period apart, leads to.
+LOCKS_OUT = (LOCKED_OUT, None)
+REFUSES = (REFUSED, None)
+BECOMES_OFFLINE = (OFFLINE, 5 + GRACE + POLL)
+BECOMES_FAULTY = (FAULTY, 5 + GRACE + POLL)
+LOSES_STREAM = (ONLINE, 5 + GRACE)
+NO_EFFECT = (ONLINE, None)
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "profiles_or_action", "stream"),
+    [
+        pytest.param(error, *outcomes, id=f"{type(error).__name__}-{error}")
+        for error, *outcomes in [
+            (REJECTED, LOCKS_OUT, LOCKS_OUT, LOCKS_OUT),
+            (MaroCertificateError("another"), LOCKS_OUT, LOCKS_OUT, LOCKS_OUT),
+            (NO_ANSWER, BECOMES_OFFLINE, NO_EFFECT, LOSES_STREAM),
+            (BAD_ANSWER, BECOMES_FAULTY, NO_EFFECT, LOSES_STREAM),
+            (MaroResponseError("400", 400), BECOMES_FAULTY, NO_EFFECT, REFUSES),
+            # The client only uses the class for endpoints that document it.
+            (NOT_FOUND, BECOMES_FAULTY, NO_EFFECT, REFUSES),
+            (MaroNotFoundError("404", 404), BECOMES_FAULTY, NO_EFFECT, REFUSES),
+            (MaroBusyError("409", 409), BECOMES_FAULTY, NO_EFFECT, REFUSES),
+            (MaroResponseError("408", 408), BECOMES_FAULTY, NO_EFFECT, LOSES_STREAM),
+            (MaroResponseError("429", 429), BECOMES_FAULTY, NO_EFFECT, LOSES_STREAM),
+            (MaroResponseError("499", 499), BECOMES_FAULTY, NO_EFFECT, REFUSES),
+            (MaroResponseError("500", 500), BECOMES_FAULTY, NO_EFFECT, LOSES_STREAM),
+        ]
+    ],
+)
+def test_meaning_of_failures(
+    error: MaroError,
+    status: tuple[Reachability, int | None],
+    profiles_or_action: tuple[Reachability, int | None],
+    stream: tuple[Reachability, int | None],
+) -> None:
+    """Conclude from the source and the error of a failure what it means."""
+    for source, expected in (
+        (Source.STATUS, status),
+        (Source.PROFILES, profiles_or_action),
+        (Source.ACTION, profiles_or_action),
+        (Source.STREAM, stream),
+    ):
+        failure = (source, error)
+        policy = follow([*UP, (5, failure), (5 + GRACE, failure)])
+        assert outcome(policy) == expected, source
+        if policy.reachability is not ONLINE:
+            assert policy.error is error
+
+
+def test_stream_ended_without_error() -> None:
+    """A stream that just ended is lost."""
+    assert outcome(follow([*UP, (5, (Source.STREAM, None))])) == LOSES_STREAM

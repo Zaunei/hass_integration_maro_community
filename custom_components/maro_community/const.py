@@ -26,9 +26,6 @@ CONF_MODEL: Final = "model"
 
 # Seconds between attempts to open an event stream the machine refused.
 STREAM_RETRY_SECONDS: Final = 60
-# Statuses that refuse the event stream only for now, handled like a lost
-# connection rather than a refusal.
-STREAM_TRANSIENT_STATUSES: Final = frozenset({408, 429})
 
 # Failed refreshes of the profiles in a row, e.g. with update_entity, that keep
 # the last ones before their entities go unavailable.

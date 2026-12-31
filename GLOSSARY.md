@@ -5,7 +5,7 @@ How this integration follows a MARO espresso machine from Home Assistant, and wh
 ## Language
 
 **Event stream**:
-The connection over which the machine pushes every change of its status and brew profiles. It is connected, lost (it broke and is being reconnected) or refused by the machine.
+The connection over which the machine pushes every change of its status and brew profiles. It is connected, lost (it broke, or the machine turned it away only for now, e.g. after too many requests) or refused by the machine.
 _Avoid_: SSE, events connection
 
 **Reachability**:

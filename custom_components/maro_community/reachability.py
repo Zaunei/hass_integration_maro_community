@@ -3,7 +3,19 @@
 This is plain logic: it is told what happened and when, and keeps no timers and
 sends no requests. The status coordinator does both.
 
-A lost event stream or a failed request starts the grace period, in which the
+What a failure means depends on what failed and on the error:
+
+| Source   | Token or certificate rejected | No answer | Other error      |
+|----------|-------------------------------|-----------|------------------|
+| Status   | locked out                    | offline   | faulty           |
+| Profiles | locked out                    | no effect | no effect        |
+| Action   | locked out                    | no effect | no effect        |
+| Stream   | locked out                    | lost      | refused, or lost |
+
+The stream is refused by an HTTP status below 500, except for the temporary ones
+in _TEMPORARY_STATUSES. Everything else means that it is lost.
+
+A lost event stream or a failed status request starts the grace period, in which the
 machine stays online. The first failure after it decides: a machine that does not
 answer at all is offline, one that answers badly is faulty. A good answer ends
 the doubt at any time. Changing between offline and faulty takes a grace period
@@ -20,8 +32,23 @@ from datetime import datetime, timedelta
 from enum import Enum, auto
 from typing import Final
 
+from maro_api import (
+    MaroAuthError,
+    MaroCertificateError,
+    MaroError,
+    MaroResponseError,
+    MaroUnreachableError,
+)
+
 GRACE_PERIOD: Final = timedelta(minutes=2)
 POLL_INTERVAL: Final = timedelta(seconds=10)
+
+# The machine rejects the token, or is not the trusted one. Only the user can
+# solve this, so it counts whichever request it hits.
+REJECTIONS: Final = (MaroAuthError, MaroCertificateError)
+
+# HTTP statuses that turn the event stream away only for now.
+_TEMPORARY_STATUSES: Final = frozenset({408, 429})
 
 
 class Reachability(Enum):
@@ -40,6 +67,46 @@ class Reachability(Enum):
     LOCKED_OUT = auto()
 
 
+class Source(Enum):
+    """What failed."""
+
+    STATUS = auto()
+    PROFILES = auto()
+    ACTION = auto()
+    STREAM = auto()
+
+
+class _Meaning(Enum):
+    """What a failure means, see the table above."""
+
+    LOCKED_OUT = auto()
+    NOT_ANSWERED = auto()
+    ANSWERED_BADLY = auto()
+    STREAM_REFUSED = auto()
+    STREAM_LOST = auto()
+    NOTHING = auto()
+
+
+def _meaning(source: Source, error: MaroError | None) -> _Meaning:
+    if isinstance(error, REJECTIONS):
+        return _Meaning.LOCKED_OUT
+    match source:
+        case Source.STATUS:
+            if isinstance(error, MaroUnreachableError):
+                return _Meaning.NOT_ANSWERED
+            return _Meaning.ANSWERED_BADLY
+        case Source.STREAM:
+            if (
+                isinstance(error, MaroResponseError)
+                and error.status < 500
+                and error.status not in _TEMPORARY_STATUSES
+            ):
+                return _Meaning.STREAM_REFUSED
+            return _Meaning.STREAM_LOST
+        case Source.PROFILES | Source.ACTION:
+            return _Meaning.NOTHING
+
+
 class ReachabilityPolicy:
     """Conclude the reachability from what happened."""
 
@@ -48,6 +115,7 @@ class ReachabilityPolicy:
         # Online, offline or faulty; being refused or locked out overrides it.
         self._condition = Reachability.ONLINE
         self._override: Reachability | None = None
+        self._error: MaroError | None = None
         self._judged = False
         self._doubt_since: datetime | None = None
         self._stream_lost_at: datetime | None = None
@@ -57,6 +125,11 @@ class ReachabilityPolicy:
     def reachability(self) -> Reachability:
         """Return the current conclusion."""
         return self._override or self._condition
+
+    @property
+    def error(self) -> MaroError | None:
+        """Return the latest error that counted, to explain why it is not online."""
+        return self._error
 
     @property
     def ask_at(self) -> datetime | None:
@@ -72,14 +145,6 @@ class ReachabilityPolicy:
         self._doubt_since = None
         self._plan(now)
 
-    def not_answered(self, now: datetime) -> None:
-        """Take a request the machine did not answer at all."""
-        self._failed(Reachability.OFFLINE, now)
-
-    def answered_badly(self, now: datetime) -> None:
-        """Take an answer that cannot be used."""
-        self._failed(Reachability.FAULTY, now)
-
     def stream_connected(self, now: datetime) -> None:
         """Take that the event stream works, which also ends a refusal."""
         if self._override is Reachability.LOCKED_OUT:
@@ -88,8 +153,26 @@ class ReachabilityPolicy:
         self._stream_lost_at = None
         self._plan(now)
 
-    def stream_lost(self, now: datetime) -> None:
-        """Take that the event stream broke and is being reconnected."""
+    def failed(self, source: Source, error: MaroError | None, now: datetime) -> None:
+        """Take a failure; a stream may also end without an error."""
+        match _meaning(source, error):
+            case _Meaning.LOCKED_OUT:
+                self._error = error
+                self._override_by(Reachability.LOCKED_OUT)
+            case _Meaning.STREAM_REFUSED:
+                if self._override is None:
+                    self._error = error
+                    self._override_by(Reachability.REFUSED)
+            case _Meaning.STREAM_LOST:
+                self._stream_lost(now)
+            case _Meaning.NOT_ANSWERED:
+                self._error = error
+                self._status_failed(Reachability.OFFLINE, now)
+            case _Meaning.ANSWERED_BADLY:
+                self._error = error
+                self._status_failed(Reachability.FAULTY, now)
+
+    def _stream_lost(self, now: datetime) -> None:
         if self._override is not None or self._stream_lost_at is not None:
             return
         self._stream_lost_at = now
@@ -97,15 +180,7 @@ class ReachabilityPolicy:
             self._doubt_since = now
         self._plan(now)
 
-    def stream_refused(self) -> None:
-        """Take that the machine does not allow the event stream."""
-        self._override_by(Reachability.REFUSED)
-
-    def locked_out(self) -> None:
-        """Take that the machine rejects the token, or is not the trusted one."""
-        self._override_by(Reachability.LOCKED_OUT)
-
-    def _failed(self, failure: Reachability, now: datetime) -> None:
+    def _status_failed(self, failure: Reachability, now: datetime) -> None:
         if self._override is not None:
             return
         if failure is self._condition:
@@ -122,8 +197,6 @@ class ReachabilityPolicy:
         self._plan(now)
 
     def _override_by(self, override: Reachability) -> None:
-        if self._override is Reachability.LOCKED_OUT:
-            return
         self._override = override
         self._doubt_since = None
         self._stream_lost_at = None
