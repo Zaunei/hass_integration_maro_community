@@ -28,6 +28,7 @@ from .coordinator import (
     MaroState,
     MaroStatusCoordinator,
 )
+from .reachability import Reachability
 
 
 class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):
@@ -49,6 +50,28 @@ class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):
             name=entry.title,
         )
 
+    @property
+    def _status(self) -> MaroStatusCoordinator:
+        return self.coordinator.config_entry.runtime_data.status
+
+    @property
+    def available(self) -> bool:
+        """Return whether the machine's state is known; offline is a state."""
+        return super().available and self._status.unavailable_error is None
+
+    def _check_online(self) -> None:
+        """Do not try to act on a machine that is known not to respond."""
+        match self._status.reachability:
+            case Reachability.ONLINE:
+                return
+            case Reachability.OFFLINE:
+                key = "machine_offline"
+            case Reachability.LOCKED_OUT:
+                key = "reauth_required"
+            case _:
+                key = "machine_unavailable"
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key=key)
+
     async def _async_call[T](self, call: Awaitable[T]) -> T:
         """Run an API call and translate its errors for the user."""
         try:
@@ -58,7 +81,7 @@ class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):
                 translation_domain=DOMAIN, translation_key="machine_busy"
             ) from err
         except (MaroAuthError, MaroCertificateError) as err:
-            self.coordinator.config_entry.async_start_reauth(self.hass)
+            self._status.async_locked_out(err)
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="reauth_required"
             ) from err
@@ -83,11 +106,7 @@ class MaroStatusEntity(MaroEntity[MaroStatusCoordinator]):
         self, action: Action, data: CupTraySetting | None = None
     ) -> None:
         """Run an action and take over the state the machine answers with."""
-        if self.coordinator.offline:
-            # Do not try to reach a machine that is known offline.
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="machine_offline"
-            )
+        self._check_online()
         status = await self._async_call(
             self.coordinator.client.post_action(action, data)
         )

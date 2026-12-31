@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 from aiohttp import ClientSession
 from freezegun.api import FrozenDateTimeFactory
-from maro_api import MaroClient, MaroConnectionError, MaroNotFoundError
+from maro_api import MaroAuthError, MaroClient, MaroConnectionError, MaroNotFoundError
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -18,12 +18,12 @@ from custom_components.maro_community.const import (
     CARD_URL,
     DOMAIN,
     MODEL_1,
-    OFFLINE_AFTER,
     TOLERATED_FAILED_REFRESHES,
 )
 from custom_components.maro_community.diagnostics import (
     async_get_config_entry_diagnostics,
 )
+from custom_components.maro_community.reachability import GRACE_PERIOD
 from custom_components.maro_community.select import _unique
 from homeassistant.components.number import (
     ATTR_VALUE,
@@ -142,48 +142,6 @@ async def test_manual_status_refresh(
     assert hass.states.get(STATUS).state == "unknown"
 
 
-async def test_failed_refreshes_tolerated(
-    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
-) -> None:
-    """Keep the last state for a few failed refreshes, then go unavailable."""
-    maro.status = "brewing"
-    await refresh(hass, setup_entry)
-    with patch.object(
-        setup_entry.runtime_data.client,
-        "get_status",
-        side_effect=MaroConnectionError("Invalid status response"),
-    ):
-        for _ in range(TOLERATED_FAILED_REFRESHES):
-            await refresh(hass, setup_entry)
-            assert hass.states.get(STATUS).state == "brewing"
-        await refresh(hass, setup_entry)
-        assert hass.states.get(STATUS).state == STATE_UNAVAILABLE
-        assert hass.states.get(POWER).state == STATE_UNAVAILABLE
-    # The profiles stay as they were until they are refreshed again.
-    assert hass.states.get(PROFILE).state != STATE_UNAVAILABLE
-
-    await refresh(hass, setup_entry)
-    assert hass.states.get(STATUS).state == "brewing"
-
-
-async def test_action_resets_failed_refreshes(
-    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
-) -> None:
-    """An answered action counts as a working refresh."""
-    with patch.object(
-        setup_entry.runtime_data.client,
-        "get_status",
-        side_effect=MaroConnectionError("Invalid status response"),
-    ):
-        for _ in range(TOLERATED_FAILED_REFRESHES):
-            await refresh(hass, setup_entry)
-        await hass.services.async_call(
-            SWITCH_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: POWER}, blocking=True
-        )
-        await refresh(hass, setup_entry)
-    assert hass.states.get(STATUS).state == "preheating"
-
-
 async def test_offline(
     hass: HomeAssistant,
     maro: FakeMaro,
@@ -195,22 +153,21 @@ async def test_offline(
     await refresh(hass, setup_entry)
     await maro.stop()
 
-    # More failed refreshes than tolerated for errors, but not yet for long.
-    for _ in range(TOLERATED_FAILED_REFRESHES + 2):
-        freezer.tick(OFFLINE_AFTER / (TOLERATED_FAILED_REFRESHES + 3))
+    # However often it is asked, only the time counts.
+    for _ in range(5):
+        freezer.tick(GRACE_PERIOD / 6)
         await refresh(hass, setup_entry)
         assert hass.states.get(STATUS).state == "preheated"
         assert hass.states.get(POWER).state == STATE_ON
 
-    freezer.tick(OFFLINE_AFTER)
+    freezer.tick(GRACE_PERIOD)
     await refresh(hass, setup_entry)
     assert hass.states.get(STATUS).state == "offline"
     assert hass.states.get(POWER).state == STATE_OFF
 
     # Offline is a valid state, refreshing on does not make it unavailable.
-    for _ in range(TOLERATED_FAILED_REFRESHES + 1):
-        freezer.tick(timedelta(minutes=10))
-        await refresh(hass, setup_entry)
+    freezer.tick(timedelta(minutes=10))
+    await refresh(hass, setup_entry)
     assert hass.states.get(STATUS).state == "offline"
 
     maro.status = "starting"
@@ -220,17 +177,33 @@ async def test_offline(
 
     # The next outage starts counting anew.
     await maro.stop()
-    freezer.tick(OFFLINE_AFTER / 2)
+    freezer.tick(GRACE_PERIOD / 2)
     await refresh(hass, setup_entry)
     assert hass.states.get(STATUS).state == "starting"
 
 
-async def test_profiles_paused_while_status_fails(
-    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
+async def go_offline(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
-    """Resume profiles with a single refresh when the status recovers."""
+    """Switch the machine off for longer than the grace period."""
     await maro.stop()
-    await refresh(hass, setup_entry)
+    await refresh(hass, entry)
+    freezer.tick(GRACE_PERIOD)
+    await refresh(hass, entry)
+    assert hass.states.get(STATUS).state == "offline"
+
+
+async def test_profiles_paused_while_offline(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    setup_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Resume profiles with a single refresh when the machine is back."""
+    await go_offline(hass, maro, setup_entry, freezer)
 
     await maro.start()
     await setup_entry.runtime_data.profiles.async_refresh()
@@ -242,7 +215,10 @@ async def test_profiles_paused_while_status_fails(
 
 
 async def test_profiles_stay_unavailable_while_paused(
-    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    setup_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     """Pausing does not bring back profiles whose last refresh failed."""
     profiles = setup_entry.runtime_data.profiles
@@ -255,9 +231,10 @@ async def test_profiles_stay_unavailable_while_paused(
             await profiles.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(PROFILE).state == STATE_UNAVAILABLE
+    # The status does not depend on them.
+    assert hass.states.get(STATUS).state == "sleeping"
 
-    await maro.stop()
-    await refresh(hass, setup_entry)
+    await go_offline(hass, maro, setup_entry, freezer)
     await profiles.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(PROFILE).state == STATE_UNAVAILABLE
@@ -379,12 +356,7 @@ async def test_action_offline(
     freezer: FrozenDateTimeFactory,
 ) -> None:
     """Do not try to act on a machine that is offline."""
-    await maro.stop()
-    freezer.tick(OFFLINE_AFTER)
-    await refresh(hass, setup_entry)
-    freezer.tick(OFFLINE_AFTER)
-    await refresh(hass, setup_entry)
-    assert hass.states.get(STATUS).state == "offline"
+    await go_offline(hass, maro, setup_entry, freezer)
     assert hass.states.get(POWER).state == STATE_OFF
 
     with (
@@ -472,6 +444,50 @@ async def test_cup_tray_busy(
     assert err.value.translation_key == "machine_busy"
 
 
+@pytest.mark.parametrize(
+    ("report", "key"),
+    [
+        ("async_stream_refused", "machine_unavailable"),
+        ("async_locked_out", "reauth_required"),
+    ],
+)
+async def test_action_while_unavailable(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    setup_entry: MockConfigEntry,
+    report: str,
+    key: str,
+) -> None:
+    """Do not tell the user to switch on a machine that is not offline.
+
+    Home Assistant skips actions of unavailable entities, so this is only seen
+    if the machine becomes unavailable after that check.
+    """
+    getattr(setup_entry.runtime_data.status, report)(MaroConnectionError("no"))
+    entity = hass.data["entity_components"][SWITCH_DOMAIN].get_entity(POWER)
+    maro.requests.clear()
+    with pytest.raises(ServiceValidationError) as err:
+        await entity.async_turn_on()
+    assert err.value.translation_key == key
+    assert maro.requests == []
+
+
+async def test_profiles_locked_out(
+    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
+) -> None:
+    """A token rejected for the profiles is rejected for everything."""
+    with patch.object(
+        setup_entry.runtime_data.client,
+        "get_profiles",
+        side_effect=MaroAuthError("401", 401),
+    ):
+        await setup_entry.runtime_data.profiles.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(STATUS).state == STATE_UNAVAILABLE
+    assert hass.states.get(PROFILE).state == STATE_UNAVAILABLE
+    assert len(hass.config_entries.flow.async_progress()) == 1
+
+
 async def test_heaters_offline(
     hass: HomeAssistant,
     maro: FakeMaro,
@@ -485,7 +501,7 @@ async def test_heaters_offline(
     await refresh(hass, setup_entry)
     # Not considered offline yet.
     assert float(hass.states.get(CUP_TRAY).state) == 45
-    freezer.tick(OFFLINE_AFTER)
+    freezer.tick(GRACE_PERIOD)
     await refresh(hass, setup_entry)
     assert hass.states.get(STATUS).state == "offline"
     assert hass.states.get(CUP_TRAY).state == STATE_UNKNOWN
@@ -614,12 +630,7 @@ async def test_select_profile_offline(
     freezer: FrozenDateTimeFactory,
 ) -> None:
     """Do not try to change the profile of a machine that is offline."""
-    await maro.stop()
-    freezer.tick(OFFLINE_AFTER)
-    await refresh(hass, setup_entry)
-    freezer.tick(OFFLINE_AFTER)
-    await refresh(hass, setup_entry)
-    assert hass.states.get(STATUS).state == "offline"
+    await go_offline(hass, maro, setup_entry, freezer)
 
     # The last known profile stays, and browsing still works.
     assert hass.states.get(PROFILE).state == "Classic"

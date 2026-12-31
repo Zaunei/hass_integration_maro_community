@@ -210,12 +210,21 @@ For heating, cup tray and profile changes made in Home Assistant, the machine al
 **When the connection is lost**, Home Assistant reconnects on its own, with growing pauses of up to a minute.
 After reconnecting, the machine sends its current state, so no change is missed.
 Meanwhile the entities keep their last state.
+If the connection is not back after 2 minutes, Home Assistant asks the machine for its status, and again every 10 seconds until it is.
+What the machine answers decides:
 
-- **The machine does not answer at all**, e.g. because it is switched off at the power switch: after 2 minutes, the status becomes **Offline**.
+- **The machine answers properly**: the entities stay available and the status is kept up to date.
+- **The machine does not answer at all**, e.g. because it is switched off at the power switch: the status becomes **Offline**.
   That is a normal state, not an error, so the entities stay available.
   As soon as the machine is back, the status follows it.
-- **The machine answers, but with an error**: after 2 minutes, the entities become unavailable, until the connection works again.
-- **The machine rejects the token or presents another certificate**: Home Assistant asks you to re-authenticate.
+- **The machine answers, but with an error**: the entities become unavailable, until the connection works again.
+
+An offline machine that starts to answer with errors, or the other way round, changes over after another 2 minutes.
+
+Two cases do not wait for 2 minutes:
+
+- **The machine rejects the token or presents another certificate**: the entities become unavailable, and Home Assistant asks you to re-authenticate.
+  Until you did, it does not ask the machine for its status.
 - **The machine refuses the event stream**: the entities become unavailable, a repair issue shows up under *Settings → Repairs*, and Home Assistant retries the stream every minute.
   Both go away as soon as the machine accepts the stream again.
   Meanwhile, a machine that gets switched off stays unavailable rather than becoming **Offline**.
@@ -224,7 +233,8 @@ Meanwhile the entities keep their last state.
 ### Refreshing on demand
 
 `homeassistant.update_entity` asks the machine directly, e.g. to check that it still answers.
-If it answers with an error, the entities keep their last state for 3 failed refreshes in a row, then become unavailable.
+If that fails, the entities keep their last state. Home Assistant asks again after 2 minutes, and what the machine answers then decides, as above.
+The brew profiles are refreshed separately: they keep their last state for 3 failed refreshes in a row, then become unavailable.
 While the machine refuses the event stream, refreshing does not bring the entities back.
 
 ### Machine switched off when Home Assistant starts
@@ -324,7 +334,7 @@ Use the entities above with the standard ones, e.g. `switch.turn_on` and `select
 ## Known limitations
 
 - Profiles cannot be created or edited from Home Assistant, only selected.
-- A machine that is switched off at the power switch shows as **Offline** after 2 minutes.
+- A machine that is switched off at the power switch shows as **Offline** after about 2 minutes.
 
 ## Troubleshooting
 
