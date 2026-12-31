@@ -28,6 +28,7 @@ offline or faulty.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum, auto
 from typing import Final
@@ -107,6 +108,14 @@ def _meaning(source: Source, error: MaroError | None) -> _Meaning:
             return _Meaning.NOTHING
 
 
+@dataclass(frozen=True, slots=True)
+class _Conclusion:
+    """A reachability and the error that explains it."""
+
+    reachability: Reachability
+    error: MaroError | None = None
+
+
 class ReachabilityPolicy:
     """Conclude the reachability from what happened."""
 
@@ -114,10 +123,8 @@ class ReachabilityPolicy:
         """Start without knowing anything about the machine."""
         # Online, offline or faulty; being refused or locked out overrides it.
         # Each has its own error, as the condition may show again.
-        self._condition = Reachability.ONLINE
-        self._condition_error: MaroError | None = None
-        self._override: Reachability | None = None
-        self._override_error: MaroError | None = None
+        self._condition = _Conclusion(Reachability.ONLINE)
+        self._override: _Conclusion | None = None
         self._judged = False
         self._doubt_since: datetime | None = None
         self._stream_lost_at: datetime | None = None
@@ -126,7 +133,7 @@ class ReachabilityPolicy:
     @property
     def reachability(self) -> Reachability:
         """Return the current conclusion."""
-        return self._override or self._condition
+        return (self._override or self._condition).reachability
 
     @property
     def error(self) -> MaroError | None:
@@ -135,9 +142,7 @@ class ReachabilityPolicy:
         Offline and faulty are explained by the last failure that supports them,
         being refused or locked out by the first.
         """
-        if self._override is not None:
-            return self._override_error
-        return self._condition_error
+        return (self._override or self._condition).error
 
     @property
     def ask_at(self) -> datetime | None:
@@ -148,15 +153,14 @@ class ReachabilityPolicy:
         """Take a good answer or a pushed event."""
         if self._override is not None:
             return
-        self._condition = Reachability.ONLINE
-        self._condition_error = None
+        self._condition = _Conclusion(Reachability.ONLINE)
         self._judged = True
         self._doubt_since = None
         self._plan(now)
 
     def stream_connected(self, now: datetime) -> None:
         """Take that the event stream works, which also ends a refusal."""
-        if self._override is Reachability.LOCKED_OUT:
+        if self.reachability is Reachability.LOCKED_OUT:
             return
         self._override = None
         self._stream_lost_at = None
@@ -166,11 +170,11 @@ class ReachabilityPolicy:
         """Take a failure; a stream may also end without an error."""
         match _meaning(source, error):
             case _Meaning.LOCKED_OUT:
-                if self._override is not Reachability.LOCKED_OUT:
-                    self._override_by(Reachability.LOCKED_OUT, error)
+                if self.reachability is not Reachability.LOCKED_OUT:
+                    self._override_by(_Conclusion(Reachability.LOCKED_OUT, error))
             case _Meaning.STREAM_REFUSED:
                 if self._override is None:
-                    self._override_by(Reachability.REFUSED, error)
+                    self._override_by(_Conclusion(Reachability.REFUSED, error))
             case _Meaning.STREAM_LOST:
                 self._stream_lost(now)
             case _Meaning.NOT_ANSWERED:
@@ -182,7 +186,10 @@ class ReachabilityPolicy:
         if self._override is not None or self._stream_lost_at is not None:
             return
         self._stream_lost_at = now
-        if self._condition is Reachability.ONLINE and self._doubt_since is None:
+        if (
+            self._condition.reachability is Reachability.ONLINE
+            and self._doubt_since is None
+        ):
             self._doubt_since = now
         self._plan(now)
 
@@ -191,31 +198,30 @@ class ReachabilityPolicy:
     ) -> None:
         if self._override is not None:
             return
-        if failure is self._condition:
+        conclusion = _Conclusion(failure, error)
+        if failure is self._condition.reachability:
+            self._condition = conclusion
             self._doubt_since = None
         elif not self._judged:
             # Nothing is known that would be worth keeping for a while.
-            self._condition = failure
+            self._condition = conclusion
         elif self._doubt_since is None:
             self._doubt_since = now
         elif now - self._doubt_since >= GRACE_PERIOD:
-            self._condition = failure
+            self._condition = conclusion
             self._doubt_since = None
-        if failure is self._condition:
-            self._condition_error = error
         self._judged = True
         self._plan(now)
 
-    def _override_by(self, override: Reachability, error: MaroError | None) -> None:
+    def _override_by(self, override: _Conclusion) -> None:
         self._override = override
-        self._override_error = error
         self._doubt_since = None
         self._stream_lost_at = None
         self._ask_at = None
 
     def _plan(self, now: datetime) -> None:
         """Decide when to ask the machine next."""
-        if self._condition is not Reachability.ONLINE:
+        if self._condition.reachability is not Reachability.ONLINE:
             self._ask_at = now + POLL_INTERVAL
             return
         times = []

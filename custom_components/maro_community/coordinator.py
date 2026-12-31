@@ -260,6 +260,8 @@ class MaroStatusCoordinator(MaroCoordinator[MaroState]):
             LOGGER.info("%s is no longer offline", name)
         elif previous is Reachability.REFUSED:
             self._delete_refused_issue()
+            if self.reachability is not Reachability.LOCKED_OUT:
+                LOGGER.info("%s accepts the event stream again", name)
         match self.reachability:
             case Reachability.OFFLINE:
                 LOGGER.info(
@@ -276,8 +278,6 @@ class MaroStatusCoordinator(MaroCoordinator[MaroState]):
             case Reachability.LOCKED_OUT:
                 LOGGER.warning("%s needs a new authentication: %s", name, error)
                 self.config_entry.async_start_reauth(self.hass)
-            case _ if previous is Reachability.REFUSED:
-                LOGGER.info("%s accepts the event stream again", name)
 
     @property
     def _refused_issue_id(self) -> str:

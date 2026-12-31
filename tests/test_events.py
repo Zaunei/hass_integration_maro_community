@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import timedelta
 from typing import Any
 from unittest.mock import Mock, patch
@@ -64,11 +64,16 @@ async def setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     assert entry.state is ConfigEntryState.LOADED
 
 
+async def wait_for(condition: Callable[[], bool]) -> None:
+    """Wait for a condition the fake machine brings about."""
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
 async def until(hass: HomeAssistant, entity_id: str, state: str) -> None:
     """Wait for an entity to reach a state pushed by the fake machine."""
-    async with asyncio.timeout(5):
-        while hass.states.get(entity_id).state != state:
-            await asyncio.sleep(0.01)
+    await wait_for(lambda: hass.states.get(entity_id).state == state)
 
 
 async def test_follow_events(
@@ -550,9 +555,9 @@ async def test_machine_turns_stream_away_for_now(
     maro.turn_stream_away(429)
     await setup(hass, config_entry)
     # Trying again means that the first answer was handled.
-    async with asyncio.timeout(5):
-        while [r[:2] for r in maro.requests].count(("GET", "/api/v1/events")) < 2:
-            await asyncio.sleep(0.01)
+    await wait_for(
+        lambda: [r[:2] for r in maro.requests].count(("GET", "/api/v1/events")) >= 2
+    )
     await hass.async_block_till_done()
     assert hass.states.get(STATUS).state == "sleeping"
     assert hass.states.get(PROFILE).state == "Classic"
@@ -573,9 +578,7 @@ async def test_machine_refuses_stream_then_rejects_token(
     assert refused_issue(hass, config_entry) is not None
 
     maro.revoke_token()
-    async with asyncio.timeout(5):
-        while not reauth_sources(hass):
-            await asyncio.sleep(0.01)
+    await wait_for(lambda: bool(reauth_sources(hass)))
     assert reauth_sources(hass) == [SOURCE_REAUTH]
     assert refused_issue(hass, config_entry) is None
     assert hass.states.get(STATUS).state == STATE_UNAVAILABLE
@@ -677,6 +680,31 @@ async def test_stream_refused(
     await until(hass, PROFILE, "Classic")
     assert refused_issue(hass, config_entry) is None
     assert "accepts the event stream again" in caplog.text
+
+
+@pytest.mark.usefixtures("maro_port", "retry_now")
+async def test_stream_refusal_ends_while_offline(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    events: ScriptedEvents,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The end of a refusal is logged even if the machine is offline again."""
+    caplog.set_level("INFO")
+    await setup(hass, config_entry)
+    await events.send(hass, Connected(), status("idle"), Disconnected(NO_ANSWER))
+    with answers(NO_ANSWER):
+        await after(hass, freezer, GRACE_PERIOD)
+    assert hass.states.get(STATUS).state == "offline"
+    await events.send(hass, MaroNotFoundError("404", 404))
+    assert refused_issue(hass, config_entry) is not None
+
+    caplog.clear()
+    await events.send(hass, Connected())
+    assert refused_issue(hass, config_entry) is None
+    accepted = caplog.text.find("accepts the event stream again")
+    assert 0 <= accepted < caplog.text.find("does not answer")
 
 
 @pytest.mark.usefixtures("maro_port", "retry_now")
