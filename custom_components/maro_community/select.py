@@ -137,9 +137,11 @@ class ProfileBrowser:
     def _sync(self) -> None:
         """Follow the active profile and drop selections that vanished."""
         profiles = self.profiles
-        if profiles.active != self._followed:
-            self._followed = profiles.active
-            active = _find(profiles, profiles.active)
+        # A profile that is not listed yet is followed once it is.
+        active = _find(profiles, profiles.active)
+        followed = None if active is None else active.id
+        if followed != self._followed:
+            self._followed = followed
             if active is not None:
                 self._roaster, self._coffee = _keys(active)
         roasters = list(self._roaster_choices().values())

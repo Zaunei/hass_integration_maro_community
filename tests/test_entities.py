@@ -713,6 +713,31 @@ async def test_browse_profiles(
     assert hass.states.get(PROFILE).state == "Slow"
 
 
+async def test_active_profile_listed_late(
+    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
+) -> None:
+    """Follow the active profile once it is listed, if it was not at first."""
+    profiles = setup_entry.runtime_data.profiles
+    maro.active = "3/7/1"
+    await profiles.async_refresh()
+    assert hass.states.get(ROASTER).state == "Kaffeerösterei"
+    assert hass.states.get(PROFILE).state == STATE_UNKNOWN
+
+    maro.profiles.append(
+        {
+            "id": "3/7/1",
+            "name": "Sweet",
+            "coffee": "Brazil",
+            "roaster": "ACME Roaster",
+            "mode": "explorer",
+        }
+    )
+    await profiles.async_refresh()
+    assert hass.states.get(ROASTER).state == "ACME Roaster"
+    assert hass.states.get(COFFEE).state == "Brazil"
+    assert hass.states.get(PROFILE).state == "Sweet"
+
+
 async def test_select_unknown_profile(
     hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
 ) -> None:
