@@ -809,8 +809,8 @@ async def test_zeroconf_updates_host(
     hass: HomeAssistant,
     maro: FakeMaro,
     maro_port: int,
-    unreachable_hostname: None,
     config_entry: MockConfigEntry,
+    other_certificate: ServerCertificate,
 ) -> None:
     """Follow a discovered machine to its new address, and use it right away."""
     data = dict(config_entry.data)
@@ -825,9 +825,14 @@ async def test_zeroconf_updates_host(
         await hass.async_block_till_done()
     assert hass.states.get("sensor.maro_model_1_status").state == "offline"
 
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_zeroconf_info()
-    )
+    # The host name fails; the address presents a certificate that is not trusted.
+    with patch(
+        "custom_components.maro_community.config_flow.async_fetch_certificate",
+        side_effect=[MaroConnectionError("down"), other_certificate.cert_pem],
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_zeroconf_info()
+        )
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
