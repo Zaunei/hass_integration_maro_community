@@ -10,7 +10,6 @@ from maro_api import MaroClient, certificate_info
 
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig  # type: ignore[attr-defined]
-from homeassistant.config_entries import SOURCE_IGNORE
 from homeassistant.const import CONF_HOST, CONF_TOKEN, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import (
@@ -32,7 +31,7 @@ from .coordinator import (
     MaroStatusCoordinator,
 )
 from .reachability import Reachability
-from .recognition import async_get_reported_id, known_id
+from .recognition import async_get_reported_id, find_free_id, known_id
 
 PLATFORMS: list[Platform] = [
     Platform.NUMBER,
@@ -102,12 +101,12 @@ async def _async_fill_in_machine_id(
     """Give an entry whose Machine ID is unknown the one its machine reports."""
     if (machine_id := await async_get_reported_id(client)) is None:
         return
-    other = hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, machine_id)
-    if other is not None:
-        if other.source != SOURCE_IGNORE:
-            return
+    free = find_free_id(hass.config_entries.async_entries(DOMAIN), machine_id)
+    if free is None:
+        return
+    if free.ignored is not None:
         # The user ignored the discovery of a machine that was already set up.
-        await hass.config_entries.async_remove(other.entry_id)
+        await hass.config_entries.async_remove(free.ignored.entry_id)
     hass.config_entries.async_update_entry(entry, unique_id=machine_id)
 
 
