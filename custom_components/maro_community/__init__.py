@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 
@@ -12,13 +12,14 @@ from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig  # type: ignore[attr-defined]
 from homeassistant.config_entries import SOURCE_IGNORE
 from homeassistant.const import CONF_HOST, CONF_TOKEN, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import (
     config_validation as cv,
     entity_registry as er,
     issue_registry as ir,
 )
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
@@ -43,6 +44,7 @@ PLATFORMS: list[Platform] = [
 CARD_PATH = Path(__file__).parent / "www" / "maro-community-card.js"
 
 CERTIFICATE_WARNING = timedelta(days=30)
+CERTIFICATE_CHECK_INTERVAL = timedelta(days=1)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -61,7 +63,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> bool:
     """Set up a MARO espresso machine from a config entry."""
-    _async_check_certificate(hass, entry)
+    _async_watch_certificate(hass, entry)
     _async_remove_reload_button(hass, entry)
     client = MaroClient(
         entry.data[CONF_HOST],
@@ -87,6 +89,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> boo
     if unloaded := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         ir.async_delete_issue(hass, DOMAIN, _certificate_issue_id(entry))
     return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> None:
+    """Leave no repair issue behind; an entry that failed to start is not unloaded."""
+    ir.async_delete_issue(hass, DOMAIN, _certificate_issue_id(entry))
 
 
 async def _async_fill_in_machine_id(
@@ -115,6 +122,21 @@ def _async_remove_reload_button(hass: HomeAssistant, entry: MaroConfigEntry) -> 
 
 def _certificate_issue_id(entry: MaroConfigEntry) -> str:
     return f"certificate_expiring_{entry.entry_id}"
+
+
+def _async_watch_certificate(hass: HomeAssistant, entry: MaroConfigEntry) -> None:
+    """Check the certificate now, and regularly until the entry unloads."""
+
+    @callback
+    def check(_: datetime | None = None) -> None:
+        _async_check_certificate(hass, entry)
+
+    check()
+    entry.async_on_unload(
+        async_track_time_interval(
+            hass, check, CERTIFICATE_CHECK_INTERVAL, cancel_on_shutdown=True
+        )
+    )
 
 
 def _async_check_certificate(hass: HomeAssistant, entry: MaroConfigEntry) -> None:
