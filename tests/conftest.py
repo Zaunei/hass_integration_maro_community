@@ -71,15 +71,11 @@ def maro_port(maro: FakeMaro) -> Generator[int]:
     """Make the integration talk to the fake machine's port instead of 443."""
     with (
         patch(
-            "custom_components.maro_community.MaroClient",
+            "custom_components.maro_community.trust.MaroClient",
             partial(MaroClient, port=maro.port),
         ),
         patch(
-            "custom_components.maro_community.config_flow.MaroClient",
-            partial(MaroClient, port=maro.port),
-        ),
-        patch(
-            "custom_components.maro_community.config_flow.async_fetch_certificate",
+            "custom_components.maro_community.trust.async_fetch_certificate",
             partial(async_fetch_certificate, port=maro.port),
         ),
     ):
