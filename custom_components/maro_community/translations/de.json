@@ -60,6 +60,7 @@
       "not_maro_device": "Das gefundene Gerät ist keine unterstützte MARO-Maschine.",
       "already_configured": "Diese Maschine ist bereits eingerichtet.",
       "already_in_progress": "Diese Maschine wird bereits eingerichtet. Schließe zuerst den anderen Dialog ab oder beende ihn.",
+      "unique_id_mismatch": "Das ist eine andere Maschine als die eingerichtete. Es wurde nichts geändert.",
       "reauth_successful": "Erfolgreich neu verbunden.",
       "reconfigure_successful": "Erfolgreich neu konfiguriert."
     }
