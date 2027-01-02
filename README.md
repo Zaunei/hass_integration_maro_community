@@ -245,7 +245,7 @@ The brew profile, the cup tray and the preheating progress are unavailable until
 ## Changing the address or the token
 
 - **New IP address or host name:** *Settings → Devices & services → MARO Community → ⋮ → Reconfigure*.
-  Leave the token empty to keep it.
+  Leave the token empty to keep it. This only works for the same machine; add a replacement as a new one.
 - **New token or certificate:** Home Assistant asks you to re-authenticate automatically.
 
 ## Supported devices
