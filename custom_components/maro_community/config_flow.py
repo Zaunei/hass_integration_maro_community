@@ -288,7 +288,10 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _async_validate(
         self, host: str, token: str, certificate: str
     ) -> dict[str, str]:
-        """Check the token and the machine, trusting only the certificate."""
+        """Check the token over a connection trusting only the certificate.
+
+        Aborts the flow if the machine turns out not to be the expected one.
+        """
         client = MaroClient(
             host,
             token,
@@ -305,10 +308,10 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         except MaroError as err:
             LOGGER.debug("Cannot connect to %s: %s", host, err)
             return {"base": "cannot_connect"}
-        await self._async_identify_machine(client)
+        await self._async_ensure_expected_machine(client)
         return {}
 
-    async def _async_identify_machine(self, client: MaroClient) -> None:
+    async def _async_ensure_expected_machine(self, client: MaroClient) -> None:
         """Abort if the reported ID tells that this is not the expected machine.
 
         The announced ID may be wrong, as Avahi renames an announcement on a
