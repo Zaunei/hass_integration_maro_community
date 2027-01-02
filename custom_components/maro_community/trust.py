@@ -30,7 +30,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import CERT_HOSTNAME, LOGGER
-from .recognition import async_get_reported_id
 
 
 class Problem(Enum):
@@ -131,6 +130,15 @@ async def _async_contact(address: str) -> ContactedMachine:
         info,
         needs_confirmation=not _is_signed_by_maro(certificate),
     )
+
+
+async def async_get_reported_id(client: MaroClient) -> str | None:
+    """Ask the machine for its ID; None if it cannot be asked."""
+    try:
+        return (await client.get_info()).id
+    except MaroError as err:
+        LOGGER.warning("Cannot ask %s for its ID: %s", client.host, err)
+        return None
 
 
 def _check_usable(info: CertificateInfo) -> None:

@@ -8,7 +8,7 @@ The Machine ID alone decides. An address may pass to another machine, so it only
 counts while the ID of the machine or of the entry is unknown. Duplicates of older
 versions keep working where they are, but no new ones may be created.
 
-The rules are plain logic; only async_get_reported_id sends a request.
+The rules are plain logic; nothing here contacts a machine.
 """
 
 from __future__ import annotations
@@ -18,12 +18,8 @@ from dataclasses import dataclass
 from enum import Enum, auto
 import re
 
-from maro_api import MaroClient, MaroError
-
 from homeassistant.config_entries import SOURCE_IGNORE, ConfigEntry
 from homeassistant.const import CONF_HOST
-
-from .const import LOGGER
 
 # Avahi renames an announcement whose name is taken, e.g. to "maro-1234 #2".
 _RENAMED_RE = re.compile(r" #\d+$")
@@ -141,15 +137,6 @@ def known_id(entry: ConfigEntry) -> str | None:
     Older versions also kept the name of a renamed announcement as the ID.
     """
     return None if entry.unique_id is None else _parse_id(entry.unique_id)
-
-
-async def async_get_reported_id(client: MaroClient) -> str | None:
-    """Ask the machine for its ID; None if it cannot be asked."""
-    try:
-        return (await client.get_info()).id
-    except MaroError as err:
-        LOGGER.warning("Cannot ask %s for its ID: %s", client.host, err)
-        return None
 
 
 def _others(

@@ -30,8 +30,8 @@ from .coordinator import (
     MaroStatusCoordinator,
 )
 from .reachability import Reachability
-from .recognition import async_get_reported_id, find_free_id, known_id
-from .trust import create_client
+from .recognition import find_free_id, known_id
+from .trust import async_get_reported_id, create_client
 
 PLATFORMS: list[Platform] = [
     Platform.NUMBER,
