@@ -78,7 +78,7 @@ async def test_user_flow(hass: HomeAssistant, maro: FakeMaro, maro_port: int) ->
         CONF_CERTIFICATE: maro.certificate.cert_pem,
         CONF_MODEL: MODEL_1,
     }
-    # The machine's id, as it announces itself, ties the entry to it.
+    # The ID the machine reports ties the entry to it.
     assert result["result"].unique_id == "maro-1234"
     await hass.async_block_till_done()
     assert result["result"].state is ConfigEntryState.LOADED
@@ -207,7 +207,7 @@ async def test_user_flow_machine_id_unavailable(
     maro_port: int,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Set up a machine that cannot be asked for its id, without one."""
+    """Set up a machine that cannot be asked for its ID, without one."""
     with patch.object(MaroClient, "get_info", side_effect=MaroConnectionError("down")):
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": SOURCE_USER}
@@ -220,7 +220,7 @@ async def test_user_flow_machine_id_unavailable(
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["result"].unique_id is None
-    assert "Cannot ask 127.0.0.1 for its id" in caplog.text
+    assert "Cannot ask 127.0.0.1 for its ID" in caplog.text
 
 
 async def test_user_flow_certificate_replaced(
@@ -561,15 +561,19 @@ def _zeroconf_info(
     )
 
 
+@pytest.mark.parametrize("announced", ["maro-1234", "maro-1234 #2"])
 async def test_zeroconf_flow(
     hass: HomeAssistant,
     maro: FakeMaro,
     maro_port: int,
     unreachable_hostname: None,
+    announced: str,
 ) -> None:
-    """Set up a discovered machine; the id of the announcement is the unique id."""
+    """Set up a discovered machine; the ID it reports is the unique ID."""
     result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_zeroconf_info()
+        DOMAIN,
+        context={"source": SOURCE_ZEROCONF},
+        data=_zeroconf_info(name=f"{announced}._maro._tcp.local."),
     )
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "certificate"
@@ -582,6 +586,53 @@ async def test_zeroconf_flow(
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_HOST] == "127.0.0.1"
+    assert result["result"].unique_id == "maro-1234"
+
+
+async def test_zeroconf_renamed_already_configured(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    maro_port: int,
+    unreachable_hostname: None,
+    config_entry: MockConfigEntry,
+) -> None:
+    """Refuse a second setup of a machine whose announcement was renamed."""
+    config_entry.add_to_hass(hass)
+    data = {**config_entry.data, CONF_HOST: "192.0.2.50"}
+    hass.config_entries.async_update_entry(
+        config_entry, data=data, unique_id="maro-1234"
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_ZEROCONF},
+        data=_zeroconf_info(name="maro-1234 #2._maro._tcp.local."),
+    )
+    assert result["step_id"] == "certificate"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TOKEN: TOKEN}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert hass.config_entries.async_entries(DOMAIN) == [config_entry]
+    assert config_entry.data == data
+
+
+async def test_zeroconf_machine_id_unavailable(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    maro_port: int,
+    unreachable_hostname: None,
+) -> None:
+    """Use the announced ID of a machine that cannot be asked for it."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_zeroconf_info()
+    )
+    with patch.object(MaroClient, "get_info", side_effect=MaroConnectionError("down")):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_TOKEN: TOKEN}
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["result"].unique_id == "maro-1234"
 
 

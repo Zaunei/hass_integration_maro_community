@@ -235,8 +235,7 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
                     return self.async_update_reload_and_abort(
                         self._get_reconfigure_entry(), data_updates=data
                     )
-                if self.unique_id is None:
-                    await self._async_identify_machine(token)
+                await self._async_identify_machine(token)
                 return self.async_create_entry(
                     title=f"{MANUFACTURER} {MODELS[DEFAULT_MODEL]}",
                     data={**data, CONF_MODEL: DEFAULT_MODEL},
@@ -312,11 +311,10 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         return {}
 
     async def _async_identify_machine(self, token: str) -> None:
-        """Tie a new entry to the machine by the id it announces itself with.
+        """Tie a new entry to the machine by the ID it reports.
 
-        The id is the name of the machine's mDNS service, so that discovery
-        recognises the entry instead of offering the machine again. A machine
-        that cannot be asked for its id is set up as before, without one.
+        The announced ID may be wrong, as Avahi renames an announcement on a
+        conflict. It is only kept if the machine cannot be asked for its ID.
         """
         assert self._host is not None
         assert self._certificate is not None
@@ -333,11 +331,11 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         try:
             info = await client.get_info()
         except MaroError as err:
-            LOGGER.warning("Cannot ask %s for its id: %s", self._host, err)
-            return
-        # The discovery of the same machine may still be waiting for the user. Home
-        # Assistant ends it once the entry is created.
-        await self.async_set_unique_id(info.id, raise_on_progress=False)
+            LOGGER.warning("Cannot ask %s for its ID: %s", self._host, err)
+        else:
+            # The discovery of the same machine may still be waiting for the user.
+            # Home Assistant ends it once the entry is created.
+            await self.async_set_unique_id(info.id, raise_on_progress=False)
         self._abort_if_unique_id_configured()
 
 
