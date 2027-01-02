@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
+from maro_api import MaroCertificateError, MaroClient
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.maro_community.const import CONF_CERTIFICATE, DOMAIN
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 
@@ -61,6 +65,26 @@ async def test_expired_certificate(
     assert issue is not None
     assert issue.severity is ir.IssueSeverity.ERROR
     assert issue.translation_key == "certificate_expired"
+
+
+async def test_issue_removed_with_failed_entry(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    issue_registry: ir.IssueRegistry,
+) -> None:
+    """Removing an entry that failed to start, which is not unloaded, ends the issue."""
+    config_entry.add_to_hass(hass)
+    with patch.object(
+        MaroClient, "get_status", side_effect=MaroCertificateError("expired")
+    ):
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.SETUP_ERROR
+    issue_id = f"certificate_expiring_{config_entry.entry_id}"
+    assert issue_registry.async_get_issue(DOMAIN, issue_id) is not None
+
+    await hass.config_entries.async_remove(config_entry.entry_id)
+    assert issue_registry.async_get_issue(DOMAIN, issue_id) is None
 
 
 @pytest.mark.usefixtures("socket_enabled")

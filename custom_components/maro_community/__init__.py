@@ -89,6 +89,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> boo
     return unloaded
 
 
+async def async_remove_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> None:
+    """Leave no repair issue behind; an entry that failed to start is not unloaded."""
+    ir.async_delete_issue(hass, DOMAIN, _certificate_issue_id(entry))
+
+
 async def _async_fill_in_machine_id(
     hass: HomeAssistant, entry: MaroConfigEntry, client: MaroClient
 ) -> None:
