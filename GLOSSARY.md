@@ -49,7 +49,7 @@ The permanent name a machine gives itself, e.g. maro-1234. It alone decides whet
 _Avoid_: Serial number, host name, unique id
 
 **Announced ID**:
-The **Machine ID** as a machine announces it in the network, before it can be asked. If the announcement was renamed because of a conflict, e.g. to maro-1234 #2, the **Machine ID** counts as unknown.
+The **Machine ID** as a machine announces it in the network, before it can be asked. If the announcement was renamed because of a conflict, e.g. to maro-1234 #2, the **Machine ID** counts as unknown. It never counts for an **Address** the user entered.
 _Avoid_: Discovered ID, service name
 
 **Reported ID**:

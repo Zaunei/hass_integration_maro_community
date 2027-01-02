@@ -904,6 +904,31 @@ async def test_zeroconf_machine_id_unavailable(
 
 
 @pytest.mark.usefixtures("maro_port", "unreachable_hostname")
+async def test_zeroconf_address_entered_instead(
+    hass: HomeAssistant, maro: FakeMaro, other_certificate: ServerCertificate
+) -> None:
+    """Do not give the announced ID to a machine whose address the user entered."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_zeroconf_info()
+    )
+    await maro.replace_certificate(other_certificate)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TOKEN: TOKEN}
+    )
+    assert result["step_id"] == "user"
+
+    maro.machine_id = None
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: "127.0.0.1"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TOKEN: TOKEN}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id is None
+
+
+@pytest.mark.usefixtures("maro_port", "unreachable_hostname")
 async def test_zeroconf_renamed_machine_id_unavailable(
     hass: HomeAssistant, maro: FakeMaro
 ) -> None:

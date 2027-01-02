@@ -85,6 +85,9 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         """Ask for the machine's address."""
         errors: dict[str, str] = {}
         if user_input is not None:
+            # A discovery also ends up here if the certificate changed meanwhile, but
+            # the machine at the address the user enters may be another one.
+            self._announced_name = None
             try:
                 host = _normalize_host(user_input[CONF_HOST])
             except ValueError:
