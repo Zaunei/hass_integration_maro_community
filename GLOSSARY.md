@@ -51,3 +51,7 @@ _Avoid_: Real ID, confirmed ID
 **Address**:
 The host name or IP address a machine was last found at. It may change or pass to another machine, so it only hints at which machine it is as long as a **Machine ID** is unknown.
 _Avoid_: Identity, location
+
+**Duplicate**:
+An entry for a machine that already has another entry, left behind by an older version. It keeps working at its **Address**, without a **Machine ID** of its own, but no new one may be created.
+_Avoid_: Copy, second entry
