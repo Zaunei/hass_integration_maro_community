@@ -703,6 +703,24 @@ async def test_reconfigure_duplicate_in_capitals(
     assert result["reason"] == "reconfigure_successful"
 
 
+async def test_reconfigure_unchanged_address_in_capitals(
+    hass: HomeAssistant, config_entry: MockConfigEntry, certificate: ServerCertificate
+) -> None:
+    """An entry may keep its address although a duplicate has it as well."""
+    entry = _add_entry(hass, config_entry, "maro-1234", "MARO-1234.local")
+    _add_entry(hass, config_entry, None, "maro-1234.local")
+    result = await entry.start_reconfigure_flow(hass)
+    with patch(
+        "custom_components.maro_community.config_flow.async_fetch_certificate",
+        return_value=certificate.cert_pem,
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: "MARO-1234.local"}
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "certificate"
+
+
 @pytest.mark.usefixtures("maro_port")
 @pytest.mark.parametrize("source", [SOURCE_REAUTH, SOURCE_RECONFIGURE])
 async def test_update_duplicate(

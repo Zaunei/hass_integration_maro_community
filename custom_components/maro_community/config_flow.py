@@ -150,7 +150,7 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
             except ValueError:
                 errors = {CONF_HOST: "invalid_host"}
             else:
-                if host != entry.data[CONF_HOST]:
+                if not is_at(entry, host):
                     self._abort_if_address_configured(host)
                 if not (errors := await self._async_fetch_certificate(host)):
                     return await self._async_step_trust()
