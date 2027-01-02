@@ -29,7 +29,6 @@ import voluptuous as vol
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
     SOURCE_RECONFIGURE,
-    ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
 )
@@ -102,12 +101,6 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         candidates = [hostname, machine.host] if hostname else [machine.host]
 
         await self.async_set_unique_id(machine.id)
-        if (
-            entry := self.hass.config_entries.async_entry_for_domain_unique_id(
-                self.handler, machine.id
-            )
-        ) and entry.data.get(CONF_HOST) in candidates:
-            return self.async_abort(reason="already_configured")
         for candidate in candidates:
             self._async_abort_entries_match({CONF_HOST: candidate})
         errors: dict[str, str] = {}
@@ -117,15 +110,6 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         if errors:
             return self.async_abort(reason="cannot_connect")
         self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
-        assert self._certificate is not None
-        if (entry := self._async_entry_for_certificate(self._certificate)) is not None:
-            # The certificate belongs to a single machine, so this is the
-            # machine that is already set up, under another name or address.
-            if entry.data.get(CONF_HOST) != self._host:
-                self.hass.config_entries.async_update_entry(
-                    entry, data={**entry.data, CONF_HOST: self._host}
-                )
-            return self.async_abort(reason="already_configured")
 
         self.context["title_placeholders"] = {"name": machine.id}
         return await self._async_step_trust()
@@ -355,19 +339,6 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         # Assistant ends it once the entry is created.
         await self.async_set_unique_id(info.id, raise_on_progress=False)
         self._abort_if_unique_id_configured()
-
-    def _async_entry_for_certificate(self, certificate: str) -> ConfigEntry | None:
-        """Find the entry of the machine that presents this certificate.
-
-        The certificate belongs to a single machine, so it identifies it even
-        when it is announced under another name or address, and even when its
-        entry has no unique id yet.
-        """
-        for entry in self.hass.config_entries.async_entries(self.handler):
-            stored = entry.data.get(CONF_CERTIFICATE)
-            if stored is not None and _same_certificate(stored, certificate):
-                return entry
-        return None
 
 
 def _normalize_host(host: str) -> str:
