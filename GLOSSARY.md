@@ -40,6 +40,14 @@ _Avoid_: Timeout, tolerance
 The permanent name a machine gives itself, e.g. maro-1234. It alone decides whether two machines are the same one; their certificates do not, as machines may share one.
 _Avoid_: Serial number, host name, unique id
 
+**Announced ID**:
+The **Machine ID** as a machine announces it in the network, before it can be asked. If the announcement was renamed because of a conflict, e.g. to maro-1234 #2, the **Machine ID** counts as unknown.
+_Avoid_: Discovered ID, service name
+
+**Reported ID**:
+The **Machine ID** as the machine itself answers it once it accepted the API token. It overrides the **Announced ID**.
+_Avoid_: Real ID, confirmed ID
+
 **Address**:
-The host name or IP address a machine was last found at. It may change or pass to another machine, so it does not tell which machine it is.
+The host name or IP address a machine was last found at. It may change or pass to another machine, so it only hints at which machine it is as long as a **Machine ID** is unknown.
 _Avoid_: Identity, location

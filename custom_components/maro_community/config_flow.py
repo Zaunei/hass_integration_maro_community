@@ -26,6 +26,7 @@ from maro_api import (
 import voluptuous as vol
 
 from homeassistant.config_entries import (
+    SOURCE_IGNORE,
     SOURCE_REAUTH,
     SOURCE_RECONFIGURE,
     ConfigEntry,
@@ -33,6 +34,7 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
 )
 from homeassistant.const import CONF_HOST, CONF_TOKEN
+from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     TextSelector,
@@ -41,7 +43,6 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
-from . import async_get_machine_id
 from .const import (
     CONF_CERTIFICATE,
     CONF_MODEL,
@@ -50,6 +51,14 @@ from .const import (
     LOGGER,
     MANUFACTURER,
     MODELS,
+)
+from .recognition import (
+    async_get_reported_id,
+    find_entry,
+    find_entry_without_id,
+    is_at,
+    known_id,
+    parse_announced_id,
 )
 from .tls import is_known_certificate, validate_certificate
 
@@ -67,6 +76,7 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         """Initialize the flow."""
         self._host: str | None = None
         self._certificate: str | None = None
+        self._announced_id: str | None = None
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -79,7 +89,7 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
             except ValueError:
                 errors = {CONF_HOST: "invalid_host"}
             else:
-                self._async_abort_entries_match({CONF_HOST: host})
+                self._abort_if_address_configured(host)
                 if not (errors := await self._async_fetch_certificate(host)):
                     return await self._async_step_trust()
 
@@ -101,9 +111,15 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         hostname = discovery_info.hostname.rstrip(".")
         candidates = [hostname, machine.host] if hostname else [machine.host]
 
-        entry = await self.async_set_unique_id(machine.id)
-        for candidate in candidates:
-            self._async_abort_entries_match({CONF_HOST: candidate})
+        # The name as it was announced, even if it was renamed: Home Assistant uses
+        # it to tell waiting and ignored discoveries apart.
+        same_name = await self.async_set_unique_id(machine.id)
+        if same_name is not None and same_name.source == SOURCE_IGNORE:
+            return self.async_abort(reason="already_configured")
+        self._announced_id = parse_announced_id(machine.id)
+        entry = find_entry(self._other_entries(), self._announced_id, *candidates)
+        if entry is not None and is_at(entry, *candidates):
+            return self.async_abort(reason="already_configured")
         errors: dict[str, str] = {}
         for candidate in candidates:
             if not (errors := await self._async_fetch_certificate(candidate)):
@@ -135,7 +151,7 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors = {CONF_HOST: "invalid_host"}
             else:
                 if host != entry.data[CONF_HOST]:
-                    self._async_abort_entries_match({CONF_HOST: host})
+                    self._abort_if_address_configured(host)
                 if not (errors := await self._async_fetch_certificate(host)):
                     return await self._async_step_trust()
 
@@ -277,6 +293,20 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
             return self._get_reconfigure_entry()
         return None
 
+    def _other_entries(self) -> list[ConfigEntry]:
+        """Return the entries this flow does not update, without ignored ones."""
+        previous = self._previous_entry()
+        return [
+            entry
+            for entry in self._async_current_entries(include_ignore=False)
+            if entry is not previous
+        ]
+
+    def _abort_if_address_configured(self, host: str) -> None:
+        """Abort if an entry whose Machine ID is unknown has the address."""
+        if find_entry_without_id(self._other_entries(), host) is not None:
+            raise AbortFlow("already_configured")
+
     async def _async_fetch_certificate(self, host: str) -> dict[str, str]:
         """Fetch and check the certificate the machine presents."""
         try:
@@ -298,7 +328,8 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> dict[str, str]:
         """Check the token over a connection trusting only the certificate.
 
-        Aborts the flow if the machine turns out not to be the expected one.
+        Aborts the flow if this is not the expected machine, or if it has another
+        entry.
         """
         client = MaroClient(
             host,
@@ -320,19 +351,27 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         return {}
 
     async def _async_ensure_expected_machine(self, client: MaroClient) -> None:
-        """Abort if the reported ID tells that this is not the expected machine.
+        """Abort if this is not the expected machine, or if it has another entry.
 
-        The announced ID may be wrong, as Avahi renames an announcement on a
-        conflict. It is only kept if the machine cannot be asked for its ID.
+        The announced ID is only used if the machine cannot be asked for its ID.
         """
-        if (machine_id := await async_get_machine_id(client)) is not None:
+        assert self._host is not None
+        previous = self._previous_entry()
+        machine_id = await async_get_reported_id(client)
+        if previous is None:
+            machine_id = machine_id or self._announced_id
             # The discovery of the same machine may still be waiting for the user.
             # Home Assistant ends it once the entry is created.
             await self.async_set_unique_id(machine_id, raise_on_progress=False)
-        if (previous := self._previous_entry()) is None:
-            self._abort_if_unique_id_configured()
-        elif previous.unique_id is not None and self.unique_id is not None:
+        elif known_id(previous) is not None and machine_id is not None:
+            await self.async_set_unique_id(machine_id, raise_on_progress=False)
             self._abort_if_unique_id_mismatch()
+
+        if previous is not None and is_at(previous, self._host):
+            # Duplicates of older versions keep working where they are.
+            return
+        if find_entry(self._other_entries(), machine_id, self._host) is not None:
+            raise AbortFlow("already_configured")
 
 
 def _normalize_host(host: str) -> str:

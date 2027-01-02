@@ -956,6 +956,16 @@ async def test_machine_id_filled_in(
     assert setup_entry.unique_id == "maro-1234"
 
 
+async def test_machine_id_of_renamed_announcement_replaced(
+    hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
+) -> None:
+    """The name of a renamed announcement, kept by older versions, is no ID."""
+    config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(config_entry, unique_id="maro-1234 #2")
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    assert config_entry.unique_id == "maro-1234"
+
+
 async def test_machine_id_taken(
     hass: HomeAssistant,
     maro: FakeMaro,

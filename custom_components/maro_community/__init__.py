@@ -6,7 +6,7 @@ from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
 
-from maro_api import MaroClient, MaroError, certificate_info
+from maro_api import MaroClient, certificate_info
 
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig  # type: ignore[attr-defined]
@@ -22,7 +22,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
-from .const import CARD_URL, CONF_CERTIFICATE, DOMAIN, LOGGER
+from .const import CARD_URL, CONF_CERTIFICATE, DOMAIN
 from .coordinator import (
     MaroConfigEntry,
     MaroEventStream,
@@ -31,6 +31,7 @@ from .coordinator import (
     MaroStatusCoordinator,
 )
 from .reachability import Reachability
+from .recognition import async_get_reported_id, known_id
 
 PLATFORMS: list[Platform] = [
     Platform.NUMBER,
@@ -72,7 +73,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> bool
     profiles = MaroProfilesCoordinator(hass, entry, client, status)
     await status.async_config_entry_first_refresh()
     await profiles.async_config_entry_first_refresh()
-    if entry.unique_id is None and status.reachability is Reachability.ONLINE:
+    if known_id(entry) is None and status.reachability is Reachability.ONLINE:
         await _async_fill_in_machine_id(hass, entry, client)
     entry.runtime_data = MaroRuntimeData(client, status, profiles)
     MaroEventStream(hass, entry, client, status, profiles).async_start()
@@ -88,20 +89,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> boo
     return unloaded
 
 
-async def async_get_machine_id(client: MaroClient) -> str | None:
-    """Ask the machine for its ID; None if it cannot be asked."""
-    try:
-        return (await client.get_info()).id
-    except MaroError as err:
-        LOGGER.warning("Cannot ask %s for its ID: %s", client.host, err)
-        return None
-
-
 async def _async_fill_in_machine_id(
     hass: HomeAssistant, entry: MaroConfigEntry, client: MaroClient
 ) -> None:
-    """Give an entry without an ID the one its machine reports."""
-    if (machine_id := await async_get_machine_id(client)) is None:
+    """Give an entry whose Machine ID is unknown the one its machine reports."""
+    if (machine_id := await async_get_reported_id(client)) is None:
         return
     other = hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, machine_id)
     if other is not None:
