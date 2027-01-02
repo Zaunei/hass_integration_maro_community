@@ -31,7 +31,7 @@ from .coordinator import (
     MaroStatusCoordinator,
 )
 from .reachability import Reachability
-from .recognition import async_get_reported_id
+from .recognition import async_get_reported_id, known_id
 
 PLATFORMS: list[Platform] = [
     Platform.NUMBER,
@@ -73,7 +73,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> bool
     profiles = MaroProfilesCoordinator(hass, entry, client, status)
     await status.async_config_entry_first_refresh()
     await profiles.async_config_entry_first_refresh()
-    if entry.unique_id is None and status.reachability is Reachability.ONLINE:
+    if known_id(entry) is None and status.reachability is Reachability.ONLINE:
         await _async_fill_in_machine_id(hass, entry, client)
     entry.runtime_data = MaroRuntimeData(client, status, profiles)
     MaroEventStream(hass, entry, client, status, profiles).async_start()
@@ -92,7 +92,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> boo
 async def _async_fill_in_machine_id(
     hass: HomeAssistant, entry: MaroConfigEntry, client: MaroClient
 ) -> None:
-    """Give an entry without an ID the one its machine reports."""
+    """Give an entry whose Machine ID is unknown the one its machine reports."""
     if (machine_id := await async_get_reported_id(client)) is None:
         return
     other = hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, machine_id)

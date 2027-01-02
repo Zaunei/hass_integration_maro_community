@@ -56,6 +56,8 @@ from .recognition import (
     async_get_reported_id,
     find_entry,
     find_entry_without_id,
+    is_at,
+    known_id,
     parse_announced_id,
 )
 from .tls import is_known_certificate, validate_certificate
@@ -106,16 +108,17 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         if machine is None:
             return self.async_abort(reason="not_maro_device")
 
-        hostname = discovery_info.hostname.rstrip(".").lower()
+        hostname = discovery_info.hostname.rstrip(".")
         candidates = [hostname, machine.host] if hostname else [machine.host]
 
-        # Home Assistant tells discoveries apart by the name as it was announced.
+        # The name as it was announced, even if it was renamed: Home Assistant uses
+        # it to tell waiting and ignored discoveries apart.
         same_name = await self.async_set_unique_id(machine.id)
         if same_name is not None and same_name.source == SOURCE_IGNORE:
             return self.async_abort(reason="already_configured")
         self._announced_id = parse_announced_id(machine.id)
         entry = find_entry(self._other_entries(), self._announced_id, *candidates)
-        if entry is not None and entry.data[CONF_HOST] in candidates:
+        if entry is not None and is_at(entry, *candidates):
             return self.async_abort(reason="already_configured")
         errors: dict[str, str] = {}
         for candidate in candidates:
@@ -300,7 +303,7 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         ]
 
     def _abort_if_address_configured(self, host: str) -> None:
-        """Abort if the address already tells that the machine has an entry."""
+        """Abort if an entry whose Machine ID is unknown has the address."""
         if find_entry_without_id(self._other_entries(), host) is not None:
             raise AbortFlow("already_configured")
 
@@ -325,7 +328,8 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> dict[str, str]:
         """Check the token over a connection trusting only the certificate.
 
-        Aborts the flow if the machine turns out not to be the expected one.
+        Aborts the flow if this is not the expected machine, or if it has another
+        entry.
         """
         client = MaroClient(
             host,
@@ -359,11 +363,11 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
             # The discovery of the same machine may still be waiting for the user.
             # Home Assistant ends it once the entry is created.
             await self.async_set_unique_id(machine_id, raise_on_progress=False)
-        elif previous.unique_id is not None and machine_id is not None:
+        elif known_id(previous) is not None and machine_id is not None:
             await self.async_set_unique_id(machine_id, raise_on_progress=False)
             self._abort_if_unique_id_mismatch()
 
-        if previous is not None and previous.data[CONF_HOST] == self._host:
+        if previous is not None and is_at(previous, self._host):
             # Duplicates of older versions keep working where they are.
             return
         if find_entry(self._other_entries(), machine_id, self._host) is not None:

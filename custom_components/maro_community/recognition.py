@@ -2,6 +2,8 @@
 
 The Machine ID alone decides. An address may pass to another machine, so it only
 counts while the ID of the machine or of the entry is unknown.
+
+The rules are plain logic; only async_get_reported_id sends a request.
 """
 
 from __future__ import annotations
@@ -26,9 +28,9 @@ def find_entry(
     """Return the machine's entry, if any; machine_id is None if it is unknown."""
     entries = list(entries)
     if machine_id is None:
-        return _find_address(entries, addresses)
+        return _find_entry_at(entries, addresses)
     for entry in entries:
-        if entry.unique_id == machine_id:
+        if known_id(entry) == machine_id:
             return entry
     return find_entry_without_id(entries, *addresses)
 
@@ -36,22 +38,34 @@ def find_entry(
 def find_entry_without_id(
     entries: Iterable[ConfigEntry], *addresses: str
 ) -> ConfigEntry | None:
-    """Return the entry that only its address can tell.
+    """Return the entry at one of the addresses whose Machine ID is unknown.
 
-    Other entries at the address may be of another machine, which only turns out
-    once the machine is asked for its ID.
+    An entry with an ID may be of another machine that had the address before,
+    which only turns out once the machine is asked for its ID.
     """
-    return _find_address(
-        (entry for entry in entries if entry.unique_id is None), addresses
+    return _find_entry_at(
+        (entry for entry in entries if known_id(entry) is None), addresses
     )
 
 
-def _find_address(
+def _find_entry_at(
     entries: Iterable[ConfigEntry], addresses: tuple[str, ...]
 ) -> ConfigEntry | None:
-    return next(
-        (entry for entry in entries if entry.data[CONF_HOST] in addresses), None
-    )
+    return next((entry for entry in entries if is_at(entry, *addresses)), None)
+
+
+def is_at(entry: ConfigEntry, *addresses: str) -> bool:
+    """Return whether one of the addresses is stored; host names ignore the case."""
+    stored = entry.data[CONF_HOST].lower()
+    return any(address.lower() == stored for address in addresses)
+
+
+def known_id(entry: ConfigEntry) -> str | None:
+    """Return the Machine ID of the entry, if it is known.
+
+    Older versions also kept the name of a renamed announcement as the ID.
+    """
+    return None if entry.unique_id is None else parse_announced_id(entry.unique_id)
 
 
 def parse_announced_id(name: str) -> str | None:

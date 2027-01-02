@@ -164,7 +164,7 @@ def _add_entry(
     machine_id: str | None,
     address: str,
 ) -> MockConfigEntry:
-    """Add the entry of another machine, or a duplicate."""
+    """Add an entry with this ID and address."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         title=f"{machine_id} at {address}",
@@ -669,6 +669,42 @@ async def test_reconfigure_to_machine_of_other(
 
 @pytest.mark.usefixtures("maro_port")
 @pytest.mark.parametrize("source", [SOURCE_REAUTH, SOURCE_RECONFIGURE])
+async def test_update_entry_with_renamed_id(
+    hass: HomeAssistant, config_entry: MockConfigEntry, source: str
+) -> None:
+    """Accept the machine of an entry that got the name of a renamed announcement."""
+    entry = _add_entry(hass, config_entry, "maro-1234 #2", "127.0.0.1")
+    result = await _update_entry(hass, entry, source)
+    assert result["reason"] == f"{source}_successful"
+    assert entry.unique_id == "maro-1234"
+
+
+async def test_reconfigure_duplicate_in_capitals(
+    hass: HomeAssistant, config_entry: MockConfigEntry, certificate: ServerCertificate
+) -> None:
+    """Writing the host name differently does not make it a new address."""
+    entry = _add_entry(hass, config_entry, None, "MARO-1234.local")
+    _add_entry(hass, config_entry, "maro-1234", "192.0.2.50")
+    result = await entry.start_reconfigure_flow(hass)
+    with (
+        patch(
+            "custom_components.maro_community.config_flow.async_fetch_certificate",
+            return_value=certificate.cert_pem,
+        ),
+        patch.object(MaroClient, "get_status"),
+        patch.object(MaroClient, "get_info") as get_info,
+        patch.object(hass.config_entries, "async_schedule_reload"),
+    ):
+        get_info.return_value.id = "maro-1234"
+        for user_input in ({CONF_HOST: "MARO-1234.local"}, {}):
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], user_input
+            )
+    assert result["reason"] == "reconfigure_successful"
+
+
+@pytest.mark.usefixtures("maro_port")
+@pytest.mark.parametrize("source", [SOURCE_REAUTH, SOURCE_RECONFIGURE])
 async def test_update_duplicate(
     hass: HomeAssistant, config_entry: MockConfigEntry, source: str
 ) -> None:
@@ -1043,7 +1079,7 @@ async def test_zeroconf_new_machine_at_address_of_other(
     assert result["result"].unique_id == "maro-1234"
 
 
-@pytest.mark.parametrize("address", ["127.0.0.1", "maro-1234.local"])
+@pytest.mark.parametrize("address", ["127.0.0.1", "maro-1234.local", "MARO-1234.local"])
 @pytest.mark.parametrize("announced", ["maro-1234", "maro-1234 #2"])
 async def test_zeroconf_unchanged_address(
     hass: HomeAssistant, config_entry: MockConfigEntry, address: str, announced: str
