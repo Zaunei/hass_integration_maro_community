@@ -63,7 +63,8 @@ class FakeMaro:
     preheat_percent: int = 0
     # False answers like firmware before 2.2.2, without "machine" in the status.
     reports_machine: bool = True
-    machine_id: str = "maro-1234"
+    # None fails when asked for it.
+    machine_id: str | None = "maro-1234"
     profiles: list[dict[str, Any]] = field(
         default_factory=lambda: [
             {
@@ -218,6 +219,8 @@ class FakeMaro:
         return self._status()
 
     async def _get_info(self, request: web.Request) -> web.Response:
+        if self.machine_id is None:
+            raise web.HTTPInternalServerError
         return web.json_response(
             {
                 "id": self.machine_id,

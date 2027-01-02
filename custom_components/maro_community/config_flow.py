@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import suppress
-from functools import partial
 from ipaddress import ip_address
 import re
 from typing import Any
@@ -42,6 +41,7 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
+from . import async_get_machine_id
 from .const import (
     CONF_CERTIFICATE,
     CONF_MODEL,
@@ -101,13 +101,7 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         hostname = discovery_info.hostname.rstrip(".")
         candidates = [hostname, machine.host] if hostname else [machine.host]
 
-        await self.async_set_unique_id(machine.id)
-        if (
-            entry := self.hass.config_entries.async_entry_for_domain_unique_id(
-                self.handler, machine.id
-            )
-        ) and entry.data.get(CONF_HOST) in candidates:
-            return self.async_abort(reason="already_configured")
+        entry = await self.async_set_unique_id(machine.id)
         for candidate in candidates:
             self._async_abort_entries_match({CONF_HOST: candidate})
         errors: dict[str, str] = {}
@@ -116,16 +110,14 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
                 break
         if errors:
             return self.async_abort(reason="cannot_connect")
-        self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
-        assert self._certificate is not None
-        if (entry := self._async_entry_for_certificate(self._certificate)) is not None:
-            # The certificate belongs to a single machine, so this is the
-            # machine that is already set up, under another name or address.
-            if entry.data.get(CONF_HOST) != self._host:
-                self.hass.config_entries.async_update_entry(
-                    entry, data={**entry.data, CONF_HOST: self._host}
-                )
-            return self.async_abort(reason="already_configured")
+        if entry is not None:
+            # Unlike _abort_if_unique_id_configured, this also reloads an entry that
+            # failed to start, e.g. because another machine got its old address.
+            return self.async_update_reload_and_abort(
+                entry,
+                data_updates={CONF_HOST: self._host},
+                reason="already_configured",
+            )
 
         self.context["title_placeholders"] = {"name": machine.id}
         return await self._async_step_trust()
@@ -220,14 +212,14 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         assert self._certificate is not None
         errors: dict[str, str] = {}
 
-        previous = self._previous_entry_data()
+        previous = self._previous_entry()
         # Reconfiguring may keep the token.
         token_required = previous is None or self.source == SOURCE_REAUTH
 
         if user_input is not None:
             token = user_input.get(CONF_TOKEN) or ""
-            if not token and not token_required:
-                token = (previous or {}).get(CONF_TOKEN, "")
+            if not token and previous is not None and not token_required:
+                token = previous.data[CONF_TOKEN]
             if not token:
                 errors = {"base": "invalid_auth"}
             else:
@@ -243,16 +235,10 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_TOKEN: token,
                     CONF_CERTIFICATE: self._certificate,
                 }
-                if self.source == SOURCE_REAUTH:
+                if previous is not None:
                     return self.async_update_reload_and_abort(
-                        self._get_reauth_entry(), data_updates=data
+                        previous, data_updates=data
                     )
-                if self.source == SOURCE_RECONFIGURE:
-                    return self.async_update_reload_and_abort(
-                        self._get_reconfigure_entry(), data_updates=data
-                    )
-                if self.unique_id is None:
-                    await self._async_identify_machine(token)
                 return self.async_create_entry(
                     title=f"{MANUFACTURER} {MODELS[DEFAULT_MODEL]}",
                     data={**data, CONF_MODEL: DEFAULT_MODEL},
@@ -260,7 +246,9 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         elif (
             step_id == "certificate"
             and previous is not None
-            and not _same_certificate(previous[CONF_CERTIFICATE], self._certificate)
+            and not _same_certificate(
+                previous.data[CONF_CERTIFICATE], self._certificate
+            )
         ):
             errors["base"] = "certificate_changed"
 
@@ -282,11 +270,11 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    def _previous_entry_data(self) -> Mapping[str, Any] | None:
+    def _previous_entry(self) -> ConfigEntry | None:
         if self.source == SOURCE_REAUTH:
-            return self._get_reauth_entry().data
+            return self._get_reauth_entry()
         if self.source == SOURCE_RECONFIGURE:
-            return self._get_reconfigure_entry().data
+            return self._get_reconfigure_entry()
         return None
 
     async def _async_fetch_certificate(self, host: str) -> dict[str, str]:
@@ -308,7 +296,10 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _async_validate(
         self, host: str, token: str, certificate: str
     ) -> dict[str, str]:
-        """Check the token over a connection trusting only the certificate."""
+        """Check the token over a connection trusting only the certificate.
+
+        Aborts the flow if the machine turns out not to be the expected one.
+        """
         client = MaroClient(
             host,
             token,
@@ -325,49 +316,23 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         except MaroError as err:
             LOGGER.debug("Cannot connect to %s: %s", host, err)
             return {"base": "cannot_connect"}
+        await self._async_ensure_expected_machine(client)
         return {}
 
-    async def _async_identify_machine(self, token: str) -> None:
-        """Tie a new entry to the machine by the id it announces itself with.
+    async def _async_ensure_expected_machine(self, client: MaroClient) -> None:
+        """Abort if the reported ID tells that this is not the expected machine.
 
-        The id is the name of the machine's mDNS service, so that discovery
-        recognises the entry instead of offering the machine again. A machine
-        that cannot be asked for its id is set up as before, without one.
+        The announced ID may be wrong, as Avahi renames an announcement on a
+        conflict. It is only kept if the machine cannot be asked for its ID.
         """
-        assert self._host is not None
-        assert self._certificate is not None
-        # The client builds an SSL context in its constructor, which blocks.
-        client = await self.hass.async_add_executor_job(
-            partial(
-                MaroClient,
-                self._host,
-                token,
-                session=async_get_clientsession(self.hass),
-                ca_cert=self._certificate,
-            )
-        )
-        try:
-            info = await client.get_info()
-        except MaroError as err:
-            LOGGER.warning("Cannot ask %s for its id: %s", self._host, err)
-            return
-        # The discovery of the same machine may still be waiting for the user. Home
-        # Assistant ends it once the entry is created.
-        await self.async_set_unique_id(info.id, raise_on_progress=False)
-        self._abort_if_unique_id_configured()
-
-    def _async_entry_for_certificate(self, certificate: str) -> ConfigEntry | None:
-        """Find the entry of the machine that presents this certificate.
-
-        The certificate belongs to a single machine, so it identifies it even
-        when it is announced under another name or address, and even when its
-        entry has no unique id yet.
-        """
-        for entry in self.hass.config_entries.async_entries(self.handler):
-            stored = entry.data.get(CONF_CERTIFICATE)
-            if stored is not None and _same_certificate(stored, certificate):
-                return entry
-        return None
+        if (machine_id := await async_get_machine_id(client)) is not None:
+            # The discovery of the same machine may still be waiting for the user.
+            # Home Assistant ends it once the entry is created.
+            await self.async_set_unique_id(machine_id, raise_on_progress=False)
+        if (previous := self._previous_entry()) is None:
+            self._abort_if_unique_id_configured()
+        elif previous.unique_id is not None and self.unique_id is not None:
+            self._abort_if_unique_id_mismatch()
 
 
 def _normalize_host(host: str) -> str:

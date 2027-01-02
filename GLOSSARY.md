@@ -1,6 +1,6 @@
 # MARO Community
 
-How this integration follows a MARO espresso machine from Home Assistant, and what it concludes when the machine stops answering.
+How this integration recognises and follows a MARO espresso machine from Home Assistant, and what it concludes when the machine stops answering.
 
 ## Language
 
@@ -35,3 +35,11 @@ _Avoid_: Unauthorized, refused
 **Grace period**:
 The time a **Reachability** is kept although there is doubt about it, e.g. after the **Event stream** was lost or a refresh failed.
 _Avoid_: Timeout, tolerance
+
+**Machine ID**:
+The permanent name a machine gives itself, e.g. maro-1234. It alone decides whether two machines are the same one; their certificates do not, as machines may share one.
+_Avoid_: Serial number, host name, unique id
+
+**Address**:
+The host name or IP address a machine was last found at. It may change or pass to another machine, so it does not tell which machine it is.
+_Avoid_: Identity, location

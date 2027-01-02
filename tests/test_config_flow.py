@@ -9,7 +9,15 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from maro_api import SERVICE_TYPE, MaroClient, MaroConnectionError, certificate_info
+from maro_api import (
+    SERVICE_TYPE,
+    MaroAuthError,
+    MaroClient,
+    MaroConnectionError,
+    MaroError,
+    MaroUnreachableError,
+    certificate_info,
+)
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -21,7 +29,14 @@ from custom_components.maro_community.const import (
     DOMAIN,
     MODEL_1,
 )
-from homeassistant.config_entries import SOURCE_USER, SOURCE_ZEROCONF, ConfigEntryState
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    SOURCE_RECONFIGURE,
+    SOURCE_USER,
+    SOURCE_ZEROCONF,
+    ConfigEntryState,
+    ConfigFlowResult,
+)
 from homeassistant.const import CONF_HOST, CONF_TOKEN
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -72,7 +87,7 @@ async def test_user_flow(hass: HomeAssistant, maro: FakeMaro, maro_port: int) ->
         CONF_CERTIFICATE: maro.certificate.cert_pem,
         CONF_MODEL: MODEL_1,
     }
-    # The machine's id, as it announces itself, ties the entry to it.
+    # The ID the machine reports ties the entry to it.
     assert result["result"].unique_id == "maro-1234"
     await hass.async_block_till_done()
     assert result["result"].state is ConfigEntryState.LOADED
@@ -201,20 +216,20 @@ async def test_user_flow_machine_id_unavailable(
     maro_port: int,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Set up a machine that cannot be asked for its id, without one."""
-    with patch.object(MaroClient, "get_info", side_effect=MaroConnectionError("down")):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": SOURCE_USER}
-        )
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {CONF_HOST: "127.0.0.1"}
-        )
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {CONF_TOKEN: TOKEN}
-        )
+    """Set up a machine that cannot be asked for its ID, without one."""
+    maro.machine_id = None
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: "127.0.0.1"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TOKEN: TOKEN}
+    )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["result"].unique_id is None
-    assert "Cannot ask 127.0.0.1 for its id" in caplog.text
+    assert "Cannot ask 127.0.0.1 for its ID" in caplog.text
 
 
 async def test_user_flow_certificate_replaced(
@@ -462,6 +477,72 @@ async def test_reauth_empty_token(
     assert maro.requests == []
 
 
+async def _update_entry(
+    hass: HomeAssistant, entry: MockConfigEntry, source: str
+) -> ConfigFlowResult:
+    """Reauthenticate or reconfigure the entry with a valid token."""
+    if source == SOURCE_REAUTH:
+        result = await entry.start_reauth_flow(hass)
+        user_input = {}
+    else:
+        result = await entry.start_reconfigure_flow(hass)
+        user_input = {CONF_HOST: "127.0.0.1"}
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input
+    )
+    assert result["step_id"] == "certificate"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TOKEN: TOKEN}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.ABORT
+    return result
+
+
+@pytest.mark.usefixtures("maro_port")
+@pytest.mark.parametrize("source", [SOURCE_REAUTH, SOURCE_RECONFIGURE])
+async def test_update_refuses_different_machine(
+    hass: HomeAssistant, config_entry: MockConfigEntry, source: str
+) -> None:
+    """Leave the entry unchanged when another machine answers."""
+    config_entry.add_to_hass(hass)
+    data = {**config_entry.data, CONF_TOKEN: "old"}
+    hass.config_entries.async_update_entry(
+        config_entry, data=data, unique_id="maro-9999"
+    )
+    result = await _update_entry(hass, config_entry, source)
+    assert result["reason"] == "unique_id_mismatch"
+    assert config_entry.data == data
+    assert config_entry.unique_id == "maro-9999"
+
+
+@pytest.mark.usefixtures("maro_port")
+@pytest.mark.parametrize("source", [SOURCE_REAUTH, SOURCE_RECONFIGURE])
+@pytest.mark.parametrize(
+    "ids",
+    [("maro-1234", "maro-1234"), (None, "maro-1234"), ("maro-1234", None)],
+    ids=["same", "entry without ID", "machine cannot be asked"],
+)
+async def test_update_accepts_machine(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    config_entry: MockConfigEntry,
+    source: str,
+    ids: tuple[str | None, str | None],
+) -> None:
+    """Update the entry unless the machine is known to be a different one."""
+    unique_id, maro.machine_id = ids
+    config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        config_entry,
+        data={**config_entry.data, CONF_TOKEN: "old"},
+        unique_id=unique_id,
+    )
+    result = await _update_entry(hass, config_entry, source)
+    assert result["reason"] == f"{source}_successful"
+    assert config_entry.data[CONF_TOKEN] == TOKEN
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
@@ -524,9 +605,6 @@ async def test_user_flow_invalid_host(hass: HomeAssistant) -> None:
     assert result["errors"] == {CONF_HOST: "invalid_host"}
 
 
-PEM_PLACEHOLDER = "pem"
-
-
 @pytest.fixture
 def unreachable_hostname() -> Generator[None]:
     """Make the announced host name fail while addresses keep working."""
@@ -558,15 +636,19 @@ def _zeroconf_info(
     )
 
 
+@pytest.mark.parametrize("announced", ["maro-1234", "maro-1234 #2"])
 async def test_zeroconf_flow(
     hass: HomeAssistant,
     maro: FakeMaro,
     maro_port: int,
     unreachable_hostname: None,
+    announced: str,
 ) -> None:
-    """Set up a discovered machine; the id of the announcement is the unique id."""
+    """Set up a discovered machine; its entry gets the ID the machine reports."""
     result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_zeroconf_info()
+        DOMAIN,
+        context={"source": SOURCE_ZEROCONF},
+        data=_zeroconf_info(name=f"{announced}._maro._tcp.local."),
     )
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "certificate"
@@ -579,6 +661,53 @@ async def test_zeroconf_flow(
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_HOST] == "127.0.0.1"
+    assert result["result"].unique_id == "maro-1234"
+
+
+async def test_zeroconf_renamed_already_configured(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    maro_port: int,
+    unreachable_hostname: None,
+    config_entry: MockConfigEntry,
+) -> None:
+    """Refuse a second setup of a machine whose announcement was renamed."""
+    config_entry.add_to_hass(hass)
+    data = {**config_entry.data, CONF_HOST: "192.0.2.50"}
+    hass.config_entries.async_update_entry(
+        config_entry, data=data, unique_id="maro-1234"
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_ZEROCONF},
+        data=_zeroconf_info(name="maro-1234 #2._maro._tcp.local."),
+    )
+    assert result["step_id"] == "certificate"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TOKEN: TOKEN}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert hass.config_entries.async_entries(DOMAIN) == [config_entry]
+    assert config_entry.data == data
+
+
+async def test_zeroconf_machine_id_unavailable(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    maro_port: int,
+    unreachable_hostname: None,
+) -> None:
+    """Use the announced ID of a machine that cannot be asked for it."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_zeroconf_info()
+    )
+    maro.machine_id = None
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TOKEN: TOKEN}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["result"].unique_id == "maro-1234"
 
 
@@ -652,24 +781,16 @@ async def test_zeroconf_already_configured_by_host(
     assert result["reason"] == "already_configured"
 
 
-async def test_zeroconf_already_configured_by_certificate(
-    hass: HomeAssistant, certificate: ServerCertificate
+async def test_zeroconf_shared_certificate(
+    hass: HomeAssistant, config_entry: MockConfigEntry
 ) -> None:
-    """Recognise a machine set up by hand, under another name and address."""
-    config_entry = MockConfigEntry(
-        domain=DOMAIN,
-        title="MARO Model 1",
-        data={
-            CONF_HOST: "127.0.0.1",
-            CONF_TOKEN: TOKEN,
-            CONF_CERTIFICATE: certificate.cert_pem,
-            CONF_MODEL: MODEL_1,
-        },
-    )
+    """Offer a second machine that presents the certificate of the first."""
     config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(config_entry, unique_id="maro-1234")
+    data = dict(config_entry.data)
     with patch(
         "custom_components.maro_community.config_flow.async_fetch_certificate",
-        return_value=certificate.cert_pem,
+        return_value=data[CONF_CERTIFICATE],
     ):
         result = await hass.config_entries.flow.async_init(
             DOMAIN,
@@ -680,37 +801,56 @@ async def test_zeroconf_already_configured_by_certificate(
                 name="maro-9999._maro._tcp.local.",
             ),
         )
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "already_configured"
-    # The entry follows the machine to its announced address.
-    assert config_entry.data[CONF_HOST] == "maro-9999.local"
-    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "certificate"
+    assert result["description_placeholders"][CONF_HOST] == "maro-9999.local"
+    assert config_entry.data == data
 
 
+@pytest.mark.usefixtures("maro_port")
+@pytest.mark.parametrize(
+    ("error", "state"),
+    [
+        (MaroUnreachableError("down"), ConfigEntryState.LOADED),
+        # Another machine got the old address.
+        (MaroAuthError("rejected", 401), ConfigEntryState.SETUP_ERROR),
+    ],
+    ids=["offline", "rejected"],
+)
 async def test_zeroconf_updates_host(
-    hass: HomeAssistant, config_entry: MockConfigEntry
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    other_certificate: ServerCertificate,
+    error: MaroError,
+    state: ConfigEntryState,
 ) -> None:
-    """Follow a discovered machine to its new address."""
+    """Follow a discovered machine to its new address, and use it right away."""
+    data = dict(config_entry.data)
     config_entry.add_to_hass(hass)
-    hass.config_entries.async_update_entry(config_entry, unique_id="maro-1234")
-    with (
-        patch("custom_components.maro_community.async_setup_entry", return_value=True),
-        patch(
-            "custom_components.maro_community.config_flow.async_fetch_certificate",
-            return_value=PEM_PLACEHOLDER,
-        ),
-        patch("custom_components.maro_community.config_flow.certificate_info"),
-        patch("custom_components.maro_community.config_flow.validate_certificate"),
+    hass.config_entries.async_update_entry(
+        config_entry, data={**data, CONF_HOST: "192.0.2.50"}, unique_id="maro-1234"
+    )
+    with patch.object(MaroClient, "get_status", side_effect=error):
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+    assert config_entry.state is state
+
+    # The host name fails; the address presents a certificate that is not trusted.
+    with patch(
+        "custom_components.maro_community.config_flow.async_fetch_certificate",
+        side_effect=[MaroConnectionError("down"), other_certificate.cert_pem],
     ):
         result = await hass.config_entries.flow.async_init(
-            DOMAIN,
-            context={"source": SOURCE_ZEROCONF},
-            data=_zeroconf_info("192.0.2.7"),
+            DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_zeroconf_info()
         )
-        await hass.async_block_till_done()
+    await hass.async_block_till_done()
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
-    assert config_entry.data[CONF_HOST] == "maro-1234.local"
+    # Only the address changed.
+    assert config_entry.data == data
+    assert hass.states.get("sensor.maro_model_1_status").state == "sleeping"
+    # Nobody has to re-authenticate anymore.
+    assert hass.config_entries.flow.async_progress() == []
 
 
 def test_zeroconf_manifest_matches_library() -> None:
