@@ -36,6 +36,14 @@ _Avoid_: Unauthorized, refused
 The time a **Reachability** is kept although there is doubt about it, e.g. after the **Event stream** was lost or a refresh failed.
 _Avoid_: Timeout, tolerance
 
+**Active profile**:
+The brew profile the machine brews the next shot with.
+_Avoid_: Selected profile, current profile
+
+**Browsing**:
+Narrowing the brew profiles by roaster and coffee, without changing the machine. It starts over at the **Active profile** whenever that changes.
+_Avoid_: Selecting, filtering
+
 **Machine ID**:
 The permanent name a machine gives itself, e.g. maro-1234. It alone decides whether two machines are the same one; their certificates do not, as machines may share one.
 _Avoid_: Serial number, host name, unique id

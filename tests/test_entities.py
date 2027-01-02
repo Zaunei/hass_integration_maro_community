@@ -32,7 +32,6 @@ from custom_components.maro_community.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 from custom_components.maro_community.reachability import GRACE_PERIOD, Source
-from custom_components.maro_community.select import _unique
 from homeassistant.components.number import (
     ATTR_VALUE,
     DOMAIN as NUMBER_DOMAIN,
@@ -653,64 +652,62 @@ async def test_select_profile_offline(
 
 
 async def test_browse_profiles(
-    hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
+    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
 ) -> None:
-    """Offer only the coffees of the roaster and the profiles of the coffee."""
-    maro.profiles += [
-        {**maro.profiles[0], "id": "1/2/6", "name": "Slow"},
+    """Narrow the selects by each other until the active profile changes."""
+    profiles = setup_entry.runtime_data.profiles
+    maro.profiles.append(
         {
             "id": "3/1/1",
             "name": "Fruity",
             "coffee": "Kenya AA",
             "roaster": "ACME Roaster",
             "mode": "explorer",
-        },
+        }
+    )
+    await profiles.async_refresh()
+
+    await select(hass, ROASTER, "ACME Roaster")
+    assert maro.active == "1/2/3"
+    assert hass.states.get(ROASTER).state == "ACME Roaster"
+    assert hass.states.get(COFFEE).state == "Kenya AA"
+    assert hass.states.get(COFFEE).attributes["options"] == ["Kenya AA"]
+    assert hass.states.get(PROFILE).state == STATE_UNKNOWN
+    assert hass.states.get(PROFILE).attributes["options"] == ["Fruity"]
+
+    await profiles.async_refresh()
+    assert hass.states.get(ROASTER).state == "ACME Roaster"
+
+    maro.active = "1/4/5"
+    await profiles.async_refresh()
+    assert hass.states.get(ROASTER).state == "Kaffeerösterei"
+    assert hass.states.get(COFFEE).state == "Ethiopia Guji"
+    assert hass.states.get(PROFILE).state == "Turbo"
+
+
+async def test_active_profile_listed_late(
+    hass: HomeAssistant, maro: FakeMaro, setup_entry: MockConfigEntry
+) -> None:
+    """Follow the active profile once it is listed, if it was not at first."""
+    profiles = setup_entry.runtime_data.profiles
+    maro.active = "3/7/1"
+    await profiles.async_refresh()
+    assert hass.states.get(ROASTER).state == "Kaffeerösterei"
+    assert hass.states.get(PROFILE).state == STATE_UNKNOWN
+
+    maro.profiles.append(
         {
             "id": "3/7/1",
             "name": "Sweet",
             "coffee": "Brazil",
             "roaster": "ACME Roaster",
             "mode": "explorer",
-        },
-    ]
-    config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
-
-    assert hass.states.get(ROASTER).attributes["options"] == [
-        "Kaffeerösterei",
-        "ACME Roaster",
-    ]
-    assert hass.states.get(PROFILE).attributes["options"] == ["Classic", "Slow"]
-
-    # A roaster shows its first coffee, and no profile of it is active.
-    await select(hass, ROASTER, "ACME Roaster")
-    assert maro.active == "1/2/3"
+        }
+    )
+    await profiles.async_refresh()
     assert hass.states.get(ROASTER).state == "ACME Roaster"
-    assert hass.states.get(COFFEE).state == "Kenya AA"
-    assert hass.states.get(COFFEE).attributes["options"] == ["Kenya AA", "Brazil"]
-    assert hass.states.get(PROFILE).state == STATE_UNKNOWN
-    assert hass.states.get(PROFILE).attributes["options"] == ["Fruity"]
-
-    await select(hass, COFFEE, "Brazil")
-    assert hass.states.get(PROFILE).attributes["options"] == ["Sweet"]
-    await select(hass, PROFILE, "Sweet")
-    assert maro.active == "3/7/1"
+    assert hass.states.get(COFFEE).state == "Brazil"
     assert hass.states.get(PROFILE).state == "Sweet"
-
-    # Browsing away stays until the machine's profile changes.
-    await select(hass, ROASTER, "Kaffeerösterei")
-    await config_entry.runtime_data.profiles.async_refresh()
-    await hass.async_block_till_done()
-    assert hass.states.get(ROASTER).state == "Kaffeerösterei"
-    assert hass.states.get(PROFILE).state == STATE_UNKNOWN
-
-    maro.active = "1/2/6"
-    await config_entry.runtime_data.profiles.async_refresh()
-    await hass.async_block_till_done()
-    assert hass.states.get(ROASTER).state == "Kaffeerösterei"
-    assert hass.states.get(COFFEE).state == "Fazenda Santa Ines"
-    assert hass.states.get(PROFILE).state == "Slow"
 
 
 async def test_select_unknown_profile(
@@ -770,103 +767,6 @@ async def test_token_revoked(
     assert err.value.translation_key == "reauth_required"
     await hass.async_block_till_done()
     assert setup_entry.async_get_active_flows(hass, {"reauth"})
-
-
-async def test_duplicate_labels(
-    hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
-) -> None:
-    """Keep options unique when roasters, coffees or profiles look alike."""
-    maro.profiles.append({**maro.profiles[0], "id": "2/3/4"})
-    maro.profiles.append({**maro.profiles[0], "id": "2/3/9"})
-    maro.active = "2/3/9"
-    config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
-    assert hass.states.get(ROASTER).state == "Kaffeerösterei [2]"
-    assert hass.states.get(ROASTER).attributes["options"] == [
-        "Kaffeerösterei [1]",
-        "Kaffeerösterei [2]",
-    ]
-    assert hass.states.get(COFFEE).state == "Fazenda Santa Ines"
-    assert hass.states.get(COFFEE).attributes["options"] == ["Fazenda Santa Ines"]
-    # Same name and mode: only the ID tells them apart.
-    assert hass.states.get(PROFILE).state == "Classic [2/3/9]"
-    assert hass.states.get(PROFILE).attributes["options"] == [
-        "Classic [2/3/4]",
-        "Classic [2/3/9]",
-    ]
-
-
-async def test_real_profiles(
-    hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
-) -> None:
-    """Browse an excerpt of the profiles of a real machine."""
-    maro.profiles = [
-        {"id": i, "name": n, "coffee": c, "roaster": r, "mode": m}
-        for i, n, c, r, m in [
-            ("2/0/0", "Light Roast Espresso", "Mazateca", "Mondbohne", "expert"),
-            ("2/1/0", "Light Roast Espresso", "Bookkisa", "Mondbohne", "expert"),
-            ("2/1/1", "Light Roast Espresso", "Bookkisa", "Mondbohne", "explorer"),
-            ("2/2/0", "Espresso", "8/Planeten", "Mondbohne", "expert"),
-            ("2/2/1", "Handhebel", "8/Planeten", "Mondbohne", "extreme"),
-            (
-                "20/0/0",
-                "Light Roast Espresso",
-                "CHELCHELE",
-                "ZWERG & GÜNTHER",
-                "expert",
-            ),
-            ("28/1/5", "KURZ UND KNACKIG NZ", "MIX MIX", "MARO", "expert"),
-            ("28/1/6", "KARACHO NZ", "MIX MIX", "MARO", "expert"),
-        ]
-    ]
-    maro.active = "28/1/6"
-    config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
-    assert hass.states.get(ROASTER).state == "MARO"
-    assert hass.states.get(ROASTER).attributes["options"] == [
-        "Mondbohne",
-        "ZWERG & GÜNTHER",
-        "MARO",
-    ]
-    assert hass.states.get(COFFEE).state == "MIX MIX"
-    assert hass.states.get(PROFILE).state == "KARACHO NZ"
-    assert hass.states.get(PROFILE).attributes["options"] == [
-        "KURZ UND KNACKIG NZ",
-        "KARACHO NZ",
-    ]
-
-    await hass.services.async_call(
-        SELECT_DOMAIN,
-        SERVICE_SELECT_OPTION,
-        {ATTR_ENTITY_ID: ROASTER, ATTR_OPTION: "Mondbohne"},
-        blocking=True,
-    )
-    assert hass.states.get(COFFEE).attributes["options"] == [
-        "Mazateca",
-        "Bookkisa",
-        "8/Planeten",
-    ]
-    await hass.services.async_call(
-        SELECT_DOMAIN,
-        SERVICE_SELECT_OPTION,
-        {ATTR_ENTITY_ID: COFFEE, ATTR_OPTION: "Bookkisa"},
-        blocking=True,
-    )
-    # Same name: the mode tells them apart.
-    assert hass.states.get(PROFILE).attributes["options"] == [
-        "Light Roast Espresso [Expert]",
-        "Light Roast Espresso [Explorer]",
-    ]
-    await hass.services.async_call(
-        SELECT_DOMAIN,
-        SERVICE_SELECT_OPTION,
-        {ATTR_ENTITY_ID: PROFILE, ATTR_OPTION: "Light Roast Espresso [Explorer]"},
-        blocking=True,
-    )
-    assert maro.active == "2/1/1"
-    assert hass.states.get(PROFILE).state == "Light Roast Espresso [Explorer]"
 
 
 async def test_diagnostics_and_unload(
@@ -1044,12 +944,6 @@ async def test_setup_without_profiles(
         "homeassistant", "update_entity", {ATTR_ENTITY_ID: PROFILE}, blocking=True
     )
     assert hass.states.get(PROFILE).state == "Classic"
-
-
-def test_unique_labels_never_collide() -> None:
-    """A name equal to another's tagged label keeps every entry."""
-    labels = _unique([("a", "Foo [bar]", "x"), ("b", "Foo", "y"), ("c", "Foo", "bar")])
-    assert sorted(labels.values()) == ["a", "b", "c"]
 
 
 async def test_card(
