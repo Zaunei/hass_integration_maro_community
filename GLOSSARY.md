@@ -1,0 +1,37 @@
+# MARO Community
+
+How this integration follows a MARO espresso machine from Home Assistant, and what it concludes when the machine stops answering.
+
+## Language
+
+**Event stream**:
+The connection over which the machine pushes every change of its status and brew profiles. It is connected, lost (it broke, or the machine turned it away only for now, e.g. after too many requests) or refused by the machine.
+_Avoid_: SSE, events connection
+
+**Reachability**:
+What Home Assistant concludes about its connection to the machine: exactly one of **Online**, **Offline**, **Faulty**, **Refused** or **Locked out**. It is separate from the machine's own status, e.g. idle or brewing.
+_Avoid_: Availability, connection state
+
+**Online**:
+The **Reachability** of a machine that answers properly, or whose **Grace period** is not over yet.
+_Avoid_: Available, connected
+
+**Offline**:
+The **Reachability** of a machine that does not answer at all, e.g. because it is switched off at the power switch. A normal state, not an error.
+_Avoid_: Unavailable, unreachable
+
+**Faulty**:
+The **Reachability** of a machine that answers, but not usably.
+_Avoid_: Unavailable, offline
+
+**Refused**:
+The **Reachability** of a machine that refuses the **Event stream**. It overrides **Online**, **Offline** and **Faulty** until the machine accepts the stream again.
+_Avoid_: Unavailable, rejected
+
+**Locked out**:
+The **Reachability** of a machine that rejects the API token or presents another certificate than the trusted one. It overrides all others until the user authenticates again.
+_Avoid_: Unauthorized, refused
+
+**Grace period**:
+The time a **Reachability** is kept although there is doubt about it, e.g. after the **Event stream** was lost or a refresh failed.
+_Avoid_: Timeout, tolerance

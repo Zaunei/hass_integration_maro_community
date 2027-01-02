@@ -8,9 +8,7 @@ from typing import Any
 from maro_api import (
     Action,
     CupTraySetting,
-    MaroAuthError,
     MaroBusyError,
-    MaroCertificateError,
     MaroError,
     MaroUnreachableError,
 )
@@ -28,6 +26,7 @@ from .coordinator import (
     MaroState,
     MaroStatusCoordinator,
 )
+from .reachability import REJECTIONS, Reachability, Source
 
 
 class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):
@@ -49,31 +48,56 @@ class MaroEntity[C: MaroCoordinator[Any]](CoordinatorEntity[C]):
             name=entry.title,
         )
 
+    @property
+    def _status(self) -> MaroStatusCoordinator:
+        return self.coordinator.config_entry.runtime_data.status
+
+    @property
+    def available(self) -> bool:
+        """Return whether the machine's state is known; offline is a state."""
+        return super().available and self._status.unavailable_error is None
+
+    def _check_online(self) -> None:
+        """Do not try to act on a machine that is known not to respond."""
+        match self._status.reachability:
+            case Reachability.ONLINE:
+                return
+            case Reachability.OFFLINE:
+                key = "machine_offline"
+            case Reachability.LOCKED_OUT:
+                key = "reauth_required"
+            case _:
+                key = "machine_unavailable"
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key=key)
+
     async def _async_call[T](self, call: Awaitable[T]) -> T:
         """Run an API call and translate its errors for the user."""
         try:
             return await call
-        except MaroBusyError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="machine_busy"
-            ) from err
-        except (MaroAuthError, MaroCertificateError) as err:
-            self.coordinator.config_entry.async_start_reauth(self.hass)
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="reauth_required"
-            ) from err
-        except MaroUnreachableError as err:
-            # May be a weak Wi-Fi rather than a switched off machine, so the
-            # status is left alone and the user is only asked to try again.
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="machine_unreachable"
-            ) from err
         except MaroError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="communication_error",
-                translation_placeholders={"error": str(err)},
-            ) from err
+            self._status.async_failed(Source.ACTION, err)
+            raise _action_error(err) from err
+
+
+def _action_error(err: MaroError) -> HomeAssistantError:
+    """Tell the user why an action failed."""
+    placeholders = None
+    if isinstance(err, MaroBusyError):
+        key = "machine_busy"
+    elif isinstance(err, REJECTIONS):
+        key = "reauth_required"
+    elif isinstance(err, MaroUnreachableError):
+        # May be a weak Wi-Fi rather than a switched off machine, so the user is
+        # only asked to try again.
+        key = "machine_unreachable"
+    else:
+        key = "communication_error"
+        placeholders = {"error": str(err)}
+    return HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key=key,
+        translation_placeholders=placeholders,
+    )
 
 
 class MaroStatusEntity(MaroEntity[MaroStatusCoordinator]):
@@ -83,11 +107,7 @@ class MaroStatusEntity(MaroEntity[MaroStatusCoordinator]):
         self, action: Action, data: CupTraySetting | None = None
     ) -> None:
         """Run an action and take over the state the machine answers with."""
-        if self.coordinator.offline:
-            # Do not try to reach a machine that is known offline.
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="machine_offline"
-            )
+        self._check_online()
         status = await self._async_call(
             self.coordinator.client.post_action(action, data)
         )

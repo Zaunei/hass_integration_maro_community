@@ -156,6 +156,9 @@
     "machine_offline": {
       "message": "The machine is offline. Switch it on and try again."
     },
+    "machine_unavailable": {
+      "message": "The machine does not respond properly at the moment, so its state is not known. Try again later."
+    },
     "machine_unreachable": {
       "message": "The machine did not answer. Check that it is switched on and has a good Wi-Fi connection, then try again."
     },

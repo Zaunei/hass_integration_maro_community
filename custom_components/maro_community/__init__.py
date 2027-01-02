@@ -66,8 +66,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> bool
         session=async_get_clientsession(hass),
         ca_cert=entry.data[CONF_CERTIFICATE],
     )
-    profiles = MaroProfilesCoordinator(hass, entry, client)
-    status = MaroStatusCoordinator(hass, entry, client, profiles)
+    status = MaroStatusCoordinator(hass, entry, client)
+    profiles = MaroProfilesCoordinator(hass, entry, client, status)
     await status.async_config_entry_first_refresh()
     await profiles.async_config_entry_first_refresh()
     entry.runtime_data = MaroRuntimeData(client, status, profiles)

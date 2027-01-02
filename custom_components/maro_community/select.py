@@ -19,11 +19,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import (
-    MaroConfigEntry,
-    MaroProfilesCoordinator,
-    MaroStatusCoordinator,
-)
+from .coordinator import MaroConfigEntry, MaroProfilesCoordinator
 from .entity import MaroEntity
 
 PARALLEL_UPDATES = 1
@@ -43,7 +39,7 @@ async def async_setup_entry(
         [
             MaroRoasterSelect(coordinator, browser),
             MaroCoffeeSelect(coordinator, browser),
-            MaroProfileSelect(coordinator, browser, entry.runtime_data.status),
+            MaroProfileSelect(coordinator, browser),
         ]
     )
 
@@ -279,14 +275,10 @@ class MaroProfileSelect(MaroBrowseSelect[str]):
     """The brew profile of the selected coffee the next shot brews with."""
 
     def __init__(
-        self,
-        coordinator: MaroProfilesCoordinator,
-        browser: ProfileBrowser,
-        status: MaroStatusCoordinator,
+        self, coordinator: MaroProfilesCoordinator, browser: ProfileBrowser
     ) -> None:
         """Initialize the select entity."""
         super().__init__(coordinator, browser, "profile")
-        self._status = status
 
     @property
     def _choices(self) -> dict[str, str]:
@@ -313,10 +305,7 @@ class MaroProfileSelect(MaroBrowseSelect[str]):
 
     async def async_select_option(self, option: str) -> None:
         """Make the profile the active one."""
-        if self._status.offline:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="machine_offline"
-            )
+        self._check_online()
         profiles = await self._async_call(self._async_select(self._choices[option]))
         self.coordinator.async_set_updated_data(profiles)
 

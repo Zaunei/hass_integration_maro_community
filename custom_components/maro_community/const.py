@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
 import logging
 from typing import Final
 
@@ -25,22 +24,12 @@ DEFAULT_MODEL: Final = MODEL_1
 CONF_CERTIFICATE: Final = "certificate"
 CONF_MODEL: Final = "model"
 
-# Seconds between recovery checks while the machine is offline or unavailable.
-STATUS_INTERVAL: Final = 10
-
 # Seconds between attempts to open an event stream the machine refused.
 STREAM_RETRY_SECONDS: Final = 60
-# Statuses that refuse the event stream only for now, handled like a lost
-# connection rather than a refusal.
-STREAM_TRANSIENT_STATUSES: Final = frozenset({408, 429})
 
-# Failed refreshes in a row, e.g. with update_entity, that keep the last data
-# before entities go unavailable.
+# Failed refreshes of the profiles in a row, e.g. with update_entity, that keep
+# the last ones before their entities go unavailable.
 TOLERATED_FAILED_REFRESHES: Final = 3
-# A machine that does not answer at all for this long is switched off, which
-# is a normal state, not an error. With the event stream, it is how long the
-# stream may be lost before the status is offline, or unavailable.
-OFFLINE_AFTER: Final = timedelta(minutes=2)
 
 # The machine's certificate is issued for this name, not for its address.
 CERT_HOSTNAME: Final = "maro-api"
@@ -52,7 +41,7 @@ CUP_TRAY_MAX: Final = 55
 
 STATUSES: Final = [status.value for status in MachineStatus]
 
-# Not reported by the machine: it has not answered for OFFLINE_AFTER.
+# Not reported by the machine: it does not answer, see reachability.py.
 STATUS_OFFLINE: Final = "offline"
 
 OFF_STATUSES: Final = frozenset(

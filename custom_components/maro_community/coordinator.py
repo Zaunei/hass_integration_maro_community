@@ -1,39 +1,28 @@
 """Data update coordinators for the MARO Community integration.
 
 The machine's event stream (server-sent events) pushes every change of the
-status and the profiles. A lost stream is reconnected; the status keeps its
-value for OFFLINE_AFTER, then the machine is asked once: it becomes "offline" if
-it does not answer at all, or unavailable if it answers badly. The stream only
-reports the first error of an outage, so it cannot tell which one it is.
-While the status is offline or unavailable, the machine is also asked at the
-status interval, as the stream reconnects slowly and may stay silent.
+status and the profiles, so there is no polling while it is connected. What
+happens when it is not, or when the machine does not answer, is decided by the
+policy in reachability.py.
 
-If the machine refuses the stream, the entities are unavailable and a repair
-issue is shown until the stream is accepted again, which is retried every
-STREAM_RETRY_SECONDS. A refusal that is only temporary, e.g. too many requests,
-is handled like a lost stream.
+If the machine refuses the stream, a repair issue is shown until the stream is
+accepted again, which is retried every STREAM_RETRY_SECONDS.
 
-Refreshes on demand, e.g. with update_entity, ask the machine directly. A few
-failed ones keep the last data, so a single lost request does not make the
-entities unavailable.
+Refreshes on demand, e.g. with update_entity, ask the machine directly.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from maro_api import (
     Connected,
     Machine,
-    MaroAuthError,
     MaroCertificateError,
     MaroClient,
     MaroError,
-    MaroResponseError,
-    MaroUnreachableError,
     Profiles,
     ProfilesEvent,
     Status,
@@ -41,24 +30,22 @@ from maro_api import (
 )
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.event import async_call_later, async_track_time_interval
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .const import (
     DOMAIN,
     LOGGER,
-    OFFLINE_AFTER,
-    STATUS_INTERVAL,
     STATUS_OFFLINE,
     STATUSES,
     STREAM_RETRY_SECONDS,
-    STREAM_TRANSIENT_STATUSES,
     TOLERATED_FAILED_REFRESHES,
 )
+from .reachability import REJECTIONS, Reachability, ReachabilityPolicy, Source
 
 type MaroConfigEntry = ConfigEntry[MaroRuntimeData]
 
@@ -112,66 +99,321 @@ class MaroCoordinator[T](DataUpdateCoordinator[T]):
             always_update=False,
         )
         self.client = client
-        self._failed_fetches = 0
-        # The machine refuses the event stream, so the data cannot be trusted
-        # to follow the machine until it accepts the stream again.
-        self.stream_refused = False
+
+
+class MaroStatusCoordinator(MaroCoordinator[MaroState]):
+    """Track what the machine is doing, and whether it can be reached.
+
+    Everything that tells about the connection is reported to this coordinator.
+    It passes it on to the policy and carries out what follows: it asks the
+    machine, informs the entities, starts the reauth, and raises or clears the
+    repair issue of a refused stream.
+    """
+
+    def __init__(
+        self, hass: HomeAssistant, config_entry: MaroConfigEntry, client: MaroClient
+    ) -> None:
+        """Initialize the coordinator."""
+        super().__init__(hass, config_entry, client, "status")
+        self._policy = ReachabilityPolicy()
+        self._last_reachability = self._policy.reachability
+        self._reachability_listeners: list[CALLBACK_TYPE] = []
+        self._pushes = 0
+        self._unsub_ask: CALLBACK_TYPE | None = None
+        self._ask_at: datetime | None = None
+        self._unknown_logged: set[str] = set()
+
+    @property
+    def reachability(self) -> Reachability:
+        """Return what is concluded about the connection to the machine."""
+        return self._policy.reachability
+
+    @property
+    def unavailable_error(self) -> HomeAssistantError | None:
+        """Return why the machine's state is not known, if it is not."""
+        reason = self._policy.error
+        match self.reachability:
+            case Reachability.FAULTY:
+                return UpdateFailed(
+                    translation_domain=DOMAIN,
+                    translation_key="cannot_connect",
+                    translation_placeholders={"error": str(reason)},
+                )
+            case Reachability.REFUSED:
+                return UpdateFailed(
+                    translation_domain=DOMAIN, translation_key="stream_refused"
+                )
+            case Reachability.LOCKED_OUT:
+                if isinstance(reason, MaroCertificateError):
+                    return ConfigEntryAuthFailed(
+                        translation_domain=DOMAIN,
+                        translation_key="certificate_mismatch",
+                        translation_placeholders={"error": str(reason)},
+                    )
+                return ConfigEntryAuthFailed(
+                    translation_domain=DOMAIN, translation_key="invalid_auth"
+                )
+        return None
 
     @callback
-    def async_set_updated_data(self, data: T) -> None:
-        """Take data the machine pushed or an action returned."""
-        if self.stream_refused:
+    def async_on_reachability(self, listener: CALLBACK_TYPE) -> None:
+        """Call the listener whenever the reachability changed."""
+        self._reachability_listeners.append(listener)
+
+    async def _async_update_data(self) -> MaroState:
+        if self.reachability in (Reachability.REFUSED, Reachability.LOCKED_OUT):
+            return self._current_state()
+        pushes = self._pushes
+        try:
+            status = await self.client.get_status()
+        except MaroError as err:
+            # What the machine pushed meanwhile is newer than the failure, but a
+            # rejection always counts.
+            if pushes == self._pushes or isinstance(err, REJECTIONS):
+                self._take_failure(Source.STATUS, err)
+        else:
+            if pushes == self._pushes:
+                self._policy.answered(dt_util.utcnow())
+                if self.unavailable_error is None:
+                    state = MaroState.from_status(status)
+                    self._check_known(state.status)
+                    self._reachability_updated()
+                    return state
+        self._reachability_updated()
+        return self._current_state()
+
+    def _current_state(self) -> MaroState:
+        """Return the state to show without a new answer of the machine."""
+        if (error := self.unavailable_error) is not None:
+            raise error
+        if self.reachability is Reachability.OFFLINE:
+            return OFFLINE
+        return self.data
+
+    @callback
+    def async_set_updated_data(self, data: MaroState) -> None:
+        """Take the status the machine pushed or an action returned."""
+        self._check_known(data.status)
+        self._policy.answered(dt_util.utcnow())
+        if self.unavailable_error is not None:
             LOGGER.debug(
-                "Ignoring %s of %s while the event stream is refused",
-                self.name,
+                "Ignoring the status of %s: %s",
                 self.config_entry.title,
+                self.reachability.name,
             )
             return
+        self._pushes += 1
+        super().async_set_updated_data(data)
+        self._reachability_updated()
+
+    def _check_known(self, status: str) -> None:
+        if status in STATUSES:
+            return
+        if status not in self._unknown_logged:
+            self._unknown_logged.add(status)
+            LOGGER.warning("Unknown machine status %r, please report it", status)
+
+    @callback
+    def async_heard(self) -> None:
+        """Take a sign of life that does not tell the status."""
+        if self.reachability is Reachability.ONLINE:
+            self._policy.answered(dt_util.utcnow())
+            self._reachability_updated()
+
+    @callback
+    def async_stream_connected(self) -> None:
+        """The event stream is back; its first event is the current status."""
+        self._policy.stream_connected(dt_util.utcnow())
+        self._reachability_updated()
+
+    @callback
+    def async_failed(self, source: Source, err: MaroError | None) -> None:
+        """Take a failure; a stream may also end without an error."""
+        self._take_failure(source, err)
+        if (error := self.unavailable_error) is not None:
+            # Only informs the entities if the state was known before.
+            self.async_set_update_error(error)
+
+    def _take_failure(self, source: Source, err: MaroError | None) -> None:
+        LOGGER.debug(
+            "%s of %s failed: %s", source.name.lower(), self.config_entry.title, err
+        )
+        self._policy.failed(source, err, dt_util.utcnow())
+        self._reachability_updated()
+
+    def _reachability_updated(self) -> None:
+        """Carry out what the policy decided."""
+        if self._shutdown_requested:
+            return
+        self._plan_asking()
+        previous, self._last_reachability = self._last_reachability, self.reachability
+        if self.reachability is previous:
+            return
+        self._reachability_changed(previous)
+        for listener in self._reachability_listeners:
+            listener()
+
+    def _reachability_changed(self, previous: Reachability) -> None:
+        """Log the change, and tell the user what to do about it."""
+        name, error = self.config_entry.title, self._policy.error
+        if previous is Reachability.OFFLINE:
+            LOGGER.info("%s is no longer offline", name)
+        elif previous is Reachability.REFUSED:
+            self._delete_refused_issue()
+            if self.reachability is not Reachability.LOCKED_OUT:
+                LOGGER.info("%s accepts the event stream again", name)
+        match self.reachability:
+            case Reachability.OFFLINE:
+                LOGGER.info(
+                    "%s does not answer, considering it offline: %s", name, error
+                )
+            case Reachability.REFUSED:
+                LOGGER.warning(
+                    "%s refused the event stream, retrying every %s seconds: %s",
+                    name,
+                    STREAM_RETRY_SECONDS,
+                    error,
+                )
+                self._create_refused_issue()
+            case Reachability.LOCKED_OUT:
+                LOGGER.warning("%s needs a new authentication: %s", name, error)
+                self.config_entry.async_start_reauth(self.hass)
+
+    @property
+    def _refused_issue_id(self) -> str:
+        return f"stream_refused_{self.config_entry.entry_id}"
+
+    def _create_refused_issue(self) -> None:
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self._refused_issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="stream_refused",
+            translation_placeholders={
+                "name": self.config_entry.title,
+                "error": str(self._policy.error),
+            },
+        )
+
+    def _delete_refused_issue(self) -> None:
+        ir.async_delete_issue(self.hass, DOMAIN, self._refused_issue_id)
+
+    def _plan_asking(self) -> None:
+        """Ask the machine when the policy says so."""
+        if self._policy.ask_at == self._ask_at:
+            # Also while it is being asked: the answer changes the time.
+            return
+        self._stop_asking()
+        self._ask_at = self._policy.ask_at
+        if self._ask_at is not None:
+            self._unsub_ask = async_track_point_in_utc_time(
+                self.hass,
+                HassJob(self._async_ask, f"{self.name} ask", cancel_on_shutdown=True),
+                self._ask_at,
+            )
+
+    async def _async_ask(self, _: datetime) -> None:
+        self._unsub_ask = None
+        await self.async_refresh()
+
+    def _stop_asking(self) -> None:
+        if self._unsub_ask is not None:
+            self._unsub_ask()
+            self._unsub_ask = None
+
+    async def async_shutdown(self) -> None:
+        """Stop asking the machine, and leave no repair issue behind."""
+        await super().async_shutdown()
+        self._stop_asking()
+        self._delete_refused_issue()
+
+
+class MaroProfilesCoordinator(MaroCoordinator[Profiles]):
+    """Track the brew profiles.
+
+    They are only requested while the machine is online. Failing requests do not
+    tell whether it is: a machine without profiles still has a working status.
+    """
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        config_entry: MaroConfigEntry,
+        client: MaroClient,
+        status: MaroStatusCoordinator,
+    ) -> None:
+        """Initialize the coordinator."""
+        super().__init__(hass, config_entry, client, "profiles")
+        self._status = status
+        self._failed_fetches = 0
+        # Whether the profiles were ever fetched, rather than the placeholder.
+        self.fetched = False
+        status.async_on_reachability(self._reachability_changed)
+
+    @callback
+    def _reachability_changed(self) -> None:
+        # The entities also depend on the reachability.
+        self.async_update_listeners()
+        if self._status.reachability is Reachability.ONLINE:
+            # Catch up on missed changes.
+            self.config_entry.async_create_background_task(
+                self.hass, self.async_refresh(), f"{self.name} catch up"
+            )
+
+    async def _async_update_data(self) -> Profiles:
+        self._check_available()
+        if self._status.reachability is Reachability.OFFLINE:
+            if self.data is None:
+                # It was switched off when the integration started.
+                return Profiles(active=None, profiles=[])
+            if not self.last_update_success:
+                raise UpdateFailed(
+                    translation_domain=DOMAIN, translation_key="profiles_paused"
+                )
+            return self.data
+        try:
+            profiles = await self.client.get_profiles()
+        except MaroError as err:
+            self._status.async_failed(Source.PROFILES, err)
+            self._check_available()
+            return self._fetch_failed(err)
+        self._check_available()
+        self._fetch_succeeded()
+        return profiles
+
+    def _check_available(self) -> None:
+        if (error := self._status.unavailable_error) is not None:
+            raise error
+
+    @callback
+    def async_set_updated_data(self, data: Profiles) -> None:
+        """Take the profiles the machine pushed or an action returned."""
+        if self._status.unavailable_error is not None:
+            LOGGER.debug(
+                "Ignoring the profiles of %s: %s",
+                self.config_entry.title,
+                self._status.reachability.name,
+            )
+            return
+        self._status.async_heard()
         self._fetch_succeeded()
         super().async_set_updated_data(data)
 
-    @callback
-    def async_stream_refused(self) -> None:
-        """Stay unavailable until the machine accepts the event stream again."""
-        self.stream_refused = True
-        self.async_set_update_error(_stream_refused_error())
-
-    def _check_stream(self) -> None:
-        if self.stream_refused:
-            raise _stream_refused_error()
-
-    async def _async_fetch(self, fetch: Callable[[], Awaitable[T]]) -> T:
-        self._check_stream()
-        try:
-            data = await fetch()
-        except MaroAuthError as err:
-            raise ConfigEntryAuthFailed(
-                translation_domain=DOMAIN, translation_key="invalid_auth"
-            ) from err
-        except MaroCertificateError as err:
-            raise ConfigEntryAuthFailed(
-                translation_domain=DOMAIN,
-                translation_key="certificate_mismatch",
-                translation_placeholders={"error": str(err)},
-            ) from err
-        except MaroError as err:
-            # A refusal during the request must also block fresh or cached data.
-            self._check_stream()
-            return self._fetch_failed(err)
-        self._check_stream()
-        self._fetch_succeeded()
-        return data
-
-    def _fetch_succeeded(self) -> None:
-        self._failed_fetches = 0
-
-    def _fetch_failed(self, err: MaroError) -> T:
-        """Keep the last data for a few failed refreshes, then fail."""
+    def _fetch_failed(self, err: MaroError) -> Profiles:
+        """Keep the last profiles for a few failed refreshes, then fail."""
+        if self.data is None:
+            # Do not fail the setup: the status works without the profiles,
+            # which the event stream pushes once it is connected.
+            LOGGER.warning(
+                "Cannot fetch the profiles of %s: %s", self.config_entry.title, err
+            )
+            return Profiles(active=None, profiles=[])
         self._failed_fetches += 1
-        if self.data is not None and self._failed_fetches <= TOLERATED_FAILED_REFRESHES:
+        if self._failed_fetches <= TOLERATED_FAILED_REFRESHES:
             LOGGER.debug(
-                "Refreshing %s of %s failed (%s/%s tolerated): %s",
-                self.name,
+                "Refreshing the profiles of %s failed (%s/%s tolerated): %s",
                 self.config_entry.title,
                 self._failed_fetches,
                 TOLERATED_FAILED_REFRESHES,
@@ -184,291 +426,13 @@ class MaroCoordinator[T](DataUpdateCoordinator[T]):
             translation_placeholders={"error": str(err)},
         ) from err
 
-
-def _stream_refused_error() -> UpdateFailed:
-    return UpdateFailed(translation_domain=DOMAIN, translation_key="stream_refused")
-
-
-class MaroStatusCoordinator(MaroCoordinator[MaroState]):
-    """Track what the machine is doing."""
-
-    def __init__(
-        self,
-        hass: HomeAssistant,
-        config_entry: MaroConfigEntry,
-        client: MaroClient,
-        profiles: MaroProfilesCoordinator,
-    ) -> None:
-        """Initialize the coordinator."""
-        super().__init__(hass, config_entry, client, "status")
-        self._profiles = profiles
-        self._unreachable_since: datetime | None = None
-        self._unknown_logged: set[str] = set()
-        self._unsub_stream_lost: CALLBACK_TYPE | None = None
-        self._probe: asyncio.Task[None] | None = None
-        self._unsub_recovery: CALLBACK_TYPE | None = None
-
-    async def _async_update_data(self) -> MaroState:
-        state = await self._async_fetch(self._async_get_state)
-        self._check_known(state.status)
-        return state
-
-    async def _async_get_state(self) -> MaroState:
-        return MaroState.from_status(await self.client.get_status())
-
-    @callback
-    def async_set_updated_data(self, data: MaroState) -> None:
-        """Take the status the machine pushed or an action returned."""
-        self._check_known(data.status)
-        super().async_set_updated_data(data)
-
-    def _check_known(self, status: str) -> None:
-        if status in STATUSES or status == STATUS_OFFLINE:
-            return
-        if status not in self._unknown_logged:
-            self._unknown_logged.add(status)
-            LOGGER.warning("Unknown machine status %r, please report it", status)
-
-    @property
-    def offline(self) -> bool:
-        """Whether the machine is known to be offline or unavailable.
-
-        It either does not answer at all (offline), or its answers cannot be
-        trusted (unavailable). Entities report this state instead of trying
-        actions on the machine or asking the user to just try again.
-        """
-        return self.data == OFFLINE or not self.last_update_success
-
     def _fetch_succeeded(self) -> None:
-        super()._fetch_succeeded()
-        self._stop_recovery()
-        self._machine_answered()
-        self._profiles.async_resume()
-
-    def _machine_answered(self) -> None:
-        if self._unreachable_since is not None:
-            self._unreachable_since = None
-            if self.data == OFFLINE:
-                LOGGER.info("%s is online again", self.config_entry.title)
-
-    def _fetch_failed(self, err: MaroError) -> MaroState:
-        """Consider a machine that does not answer for a while switched off."""
-        self._profiles.async_pause()
-        if not isinstance(err, MaroUnreachableError):
-            # It answered, but not as expected.
-            self._machine_answered()
-            return super()._fetch_failed(err)
         self._failed_fetches = 0
-        now = dt_util.utcnow()
-        if self._unreachable_since is None:
-            self._unreachable_since = now
-        if self.data == OFFLINE:
-            return OFFLINE
-        if self.data is None:
-            # Switched off already when the integration starts.
-            self._start_recovery()
-            LOGGER.info(
-                "%s does not answer, considering it offline: %s",
-                self.config_entry.title,
-                err,
-            )
-            return OFFLINE
-        if now - self._unreachable_since >= OFFLINE_AFTER:
-            LOGGER.info(
-                "%s has not answered since %s, considering it offline: %s",
-                self.config_entry.title,
-                self._unreachable_since.isoformat(),
-                err,
-            )
-            return OFFLINE
-        LOGGER.debug("%s does not answer: %s", self.config_entry.title, err)
-        return self.data
-
-    @callback
-    def async_stream_connected(self) -> None:
-        """The event stream is back; its first event is the current status."""
-        self.async_cancel_stream_lost()
-        self.stream_refused = False
-        self._profiles.stream_refused = False
-
-    @callback
-    def async_stream_refused(self) -> None:
-        """Stop waiting for the machine, the stream is retried instead."""
-        self.async_cancel_stream_lost()
-        self._stop_recovery()
-        self._profiles.async_pause()
-        super().async_stream_refused()
-        self._profiles.async_stream_refused()
-
-    @callback
-    def async_stream_disconnected(self, err: MaroError | None) -> None:
-        """Keep the status for a while, the stream reconnects meanwhile."""
-        if self.stream_refused:
-            return
-        LOGGER.debug("Lost the events of %s: %s", self.config_entry.title, err)
-        if self._unsub_stream_lost is not None or self.data == OFFLINE:
-            return
-        if err is None or isinstance(err, MaroUnreachableError):
-            self._unreachable_since = dt_util.utcnow()
-
-        @callback
-        def stream_lost(_: datetime) -> None:
-            self._unsub_stream_lost = None
-            self._stream_lost(err)
-
-        self._unsub_stream_lost = async_call_later(
-            self.hass, OFFLINE_AFTER, stream_lost
-        )
-
-    @callback
-    def async_cancel_stream_lost(self) -> None:
-        """Stop waiting for a lost event stream."""
-        if self._unsub_stream_lost is not None:
-            self._unsub_stream_lost()
-            self._unsub_stream_lost = None
-        if self._probe is not None:
-            self._probe.cancel()
-            self._probe = None
-
-    def _stream_lost(self, err: MaroError | None) -> None:
-        if err is None or isinstance(err, MaroUnreachableError):
-            self._set_offline(err)
-            return
-        # The stream only reports the first error of an outage, which may be a
-        # broken connection rather than a switched off machine. Ask the machine.
-        self._probe = self.config_entry.async_create_background_task(
-            self.hass, self._async_probe(), f"{self.name} probe"
-        )
-
-    def _set_offline(self, err: MaroError | None) -> None:
-        LOGGER.info(
-            "%s has not answered since %s, considering it offline: %s",
-            self.config_entry.title,
-            self._unreachable_since.isoformat() if self._unreachable_since else "",
-            err,
-        )
-        # Not an answer of the machine, so not counted as one.
-        DataUpdateCoordinator.async_set_updated_data(self, OFFLINE)
-        self._profiles.async_pause()
-        self._start_recovery()
-
-    async def _async_probe(self) -> None:
-        """Tell a machine that does not answer from one that answers badly."""
-        try:
-            status = await self.client.get_status()
-        except MaroUnreachableError as probe_err:
-            self._set_offline(probe_err)
-        except MaroError as probe_err:
-            self._profiles.async_pause()
-            self._start_recovery()
-            self.async_set_update_error(
-                UpdateFailed(
-                    translation_domain=DOMAIN,
-                    translation_key="cannot_connect",
-                    translation_placeholders={"error": str(probe_err)},
-                )
-            )
-        else:
-            self.async_set_updated_data(MaroState.from_status(status))
-
-    def _start_recovery(self) -> None:
-        """Ask a machine that is offline or unavailable if it is back.
-
-        The stream reconnects with a growing delay, and a machine that was
-        switched on may not push its status right away.
-        """
-        if self._unsub_recovery is not None:
-            return
-        self._unsub_recovery = async_track_time_interval(
-            self.hass,
-            self._async_recover,
-            timedelta(seconds=STATUS_INTERVAL),
-            cancel_on_shutdown=True,
-        )
-
-    def _stop_recovery(self) -> None:
-        if self._unsub_recovery is not None:
-            self._unsub_recovery()
-            self._unsub_recovery = None
-
-    async def _async_recover(self, _: datetime) -> None:
-        try:
-            status = await self.client.get_status()
-        except MaroError as err:
-            LOGGER.debug("%s still does not answer: %s", self.config_entry.title, err)
-            return
-        if self._unsub_recovery is not None:
-            self.async_set_updated_data(MaroState.from_status(status))
-
-    async def async_shutdown(self) -> None:
-        """Stop waiting for the machine."""
-        self._stop_recovery()
-        self.async_cancel_stream_lost()
-        await super().async_shutdown()
-
-
-class MaroProfilesCoordinator(MaroCoordinator[Profiles]):
-    """Track the brew profiles."""
-
-    def __init__(
-        self, hass: HomeAssistant, config_entry: MaroConfigEntry, client: MaroClient
-    ) -> None:
-        """Initialize the coordinator."""
-        super().__init__(hass, config_entry, client, "profiles")
-        self._paused = False
-        # Whether the profiles were ever fetched, rather than the placeholder.
-        self.fetched = False
-
-    async def _async_update_data(self) -> Profiles:
-        self._check_stream()
-        if self._paused:
-            # The machine does not answer the status, do not ask it for more.
-            if self.data is None:
-                # It was switched off when the integration started.
-                return Profiles(active=None, profiles=[])
-            if not self.last_update_success:
-                raise UpdateFailed(
-                    translation_domain=DOMAIN, translation_key="profiles_paused"
-                )
-            return self.data
-        return await self._async_fetch(self.client.get_profiles)
-
-    def _fetch_failed(self, err: MaroError) -> Profiles:
-        if self.data is None:
-            # Do not fail the setup: the status works without the profiles,
-            # which the event stream pushes once it is connected.
-            LOGGER.warning(
-                "Cannot fetch the profiles of %s: %s", self.config_entry.title, err
-            )
-            return Profiles(active=None, profiles=[])
-        return super()._fetch_failed(err)
-
-    def _fetch_succeeded(self) -> None:
-        super()._fetch_succeeded()
         if not self.fetched:
             self.fetched = True
             # The entities become available even if no profile exists, which
             # equals the placeholder and would not notify them.
             self.async_update_listeners()
-
-    @callback
-    def async_pause(self) -> None:
-        """Skip profile requests while the machine is unreachable."""
-        if self._paused:
-            return
-        self._paused = True
-        LOGGER.debug("Pausing %s of %s", self.name, self.config_entry.title)
-
-    @callback
-    def async_resume(self) -> None:
-        """Refresh once to catch up on missed changes."""
-        if not self._paused:
-            return
-        self._paused = False
-        LOGGER.debug("Resuming %s of %s", self.name, self.config_entry.title)
-        self.config_entry.async_create_background_task(
-            self.hass, self.async_refresh(), f"{self.name} resume"
-        )
 
 
 class MaroEventStream:
@@ -492,8 +456,6 @@ class MaroEventStream:
     @callback
     def async_start(self) -> None:
         """Listen until the config entry unloads."""
-        self._config_entry.async_on_unload(self._status.async_cancel_stream_lost)
-        self._config_entry.async_on_unload(self._delete_refused_issue)
         self._config_entry.async_create_background_task(
             self._hass, self._async_listen(), f"{DOMAIN} events"
         )
@@ -509,64 +471,13 @@ class MaroEventStream:
                     elif isinstance(event, ProfilesEvent):
                         self._profiles.async_set_updated_data(event.data)
                     elif isinstance(event, Connected):
-                        self._connected()
+                        self._status.async_stream_connected()
                     else:
-                        self._status.async_stream_disconnected(event.error)
-                return
-            except (MaroAuthError, MaroCertificateError) as err:
-                LOGGER.warning(
-                    "%s refused the event stream: %s", self._config_entry.title, err
-                )
-                self._config_entry.async_start_reauth(self._hass)
+                        self._status.async_failed(Source.STREAM, event.error)
                 return
             except MaroError as err:
+                self._status.async_failed(Source.STREAM, err)
+                if isinstance(err, REJECTIONS):
+                    return
                 # listen() retries connection and server errors itself.
-                self._refused(err)
                 await asyncio.sleep(STREAM_RETRY_SECONDS)
-
-    def _connected(self) -> None:
-        if self._status.stream_refused:
-            LOGGER.info("%s accepts the event stream again", self._config_entry.title)
-            self._delete_refused_issue()
-        self._status.async_stream_connected()
-
-    def _refused(self, err: MaroError) -> None:
-        if self._status.stream_refused:
-            LOGGER.debug(
-                "%s still refuses the event stream: %s", self._config_entry.title, err
-            )
-            return
-        if (
-            isinstance(err, MaroResponseError)
-            and err.status in STREAM_TRANSIENT_STATUSES
-        ):
-            # Like a lost stream: the status is kept for a while.
-            self._status.async_stream_disconnected(err)
-            return
-        LOGGER.warning(
-            "%s refused the event stream, retrying every %s seconds: %s",
-            self._config_entry.title,
-            STREAM_RETRY_SECONDS,
-            err,
-        )
-        ir.async_create_issue(
-            self._hass,
-            DOMAIN,
-            self._refused_issue_id,
-            is_fixable=False,
-            severity=ir.IssueSeverity.ERROR,
-            translation_key="stream_refused",
-            translation_placeholders={
-                "name": self._config_entry.title,
-                "error": str(err),
-            },
-        )
-        self._status.async_stream_refused()
-
-    @property
-    def _refused_issue_id(self) -> str:
-        return f"stream_refused_{self._config_entry.entry_id}"
-
-    @callback
-    def _delete_refused_issue(self) -> None:
-        ir.async_delete_issue(self._hass, DOMAIN, self._refused_issue_id)

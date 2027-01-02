@@ -84,6 +84,8 @@ class FakeMaro:
     )
     requests: list[tuple[str, str, str | None]] = field(default_factory=list)
     port: int = 0
+    _stream_status: int = 200
+    _token_revoked: bool = False
     _runner: web.AppRunner | None = None
     _streams: list[asyncio.Queue[bytes | None]] = field(default_factory=list)
 
@@ -126,9 +128,20 @@ class FakeMaro:
         self.requests.append(
             (request.method, request.path, request.headers.get("Authorization"))
         )
-        if request.headers.get("Authorization") != f"Bearer {TOKEN}":
+        if (
+            self._token_revoked
+            or request.headers.get("Authorization") != f"Bearer {TOKEN}"
+        ):
             raise web.HTTPUnauthorized
         return await handler(request)
+
+    def turn_stream_away(self, status: int) -> None:
+        """Answer new requests for the event stream with this HTTP status."""
+        self._stream_status = status
+
+    def revoke_token(self) -> None:
+        """Reject the token in new requests; open event streams continue."""
+        self._token_revoked = True
 
     def set_status(self, status: str) -> None:
         """Change the status, as the machine does on its own."""
@@ -187,6 +200,8 @@ class FakeMaro:
             stream.put_nowait(self._event(event))
 
     async def _get_events(self, request: web.Request) -> web.StreamResponse:
+        if self._stream_status != 200:
+            return web.Response(status=self._stream_status)
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await response.prepare(request)
         stream: asyncio.Queue[bytes | None] = asyncio.Queue()
