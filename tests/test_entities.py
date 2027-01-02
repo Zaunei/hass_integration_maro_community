@@ -17,6 +17,7 @@ from maro_api import (
     MaroError,
     MaroNotFoundError,
     MaroResponseError,
+    MaroUnreachableError,
 )
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -897,7 +898,9 @@ async def test_multiple_machines(
     device_registry: dr.DeviceRegistry,
 ) -> None:
     """Set up two machines side by side, each with its own device and entities."""
-    other = FakeMaro(maro.certificate, maro.ssl_context, status="idle")
+    other = FakeMaro(
+        maro.certificate, maro.ssl_context, status="idle", machine_id="maro-5678"
+    )
     await other.start()
     ports = {"192.0.2.1": maro.port, "192.0.2.2": other.port}
 
@@ -944,6 +947,56 @@ async def test_multiple_machines(
     for entry in (first, second):
         assert await hass.config_entries.async_unload(entry.entry_id)
     await other.stop()
+
+
+async def test_machine_id_filled_in(
+    hass: HomeAssistant, setup_entry: MockConfigEntry
+) -> None:
+    """An entry of an older version gets the ID of its machine."""
+    assert setup_entry.unique_id == "maro-1234"
+
+
+async def test_machine_id_taken(
+    hass: HomeAssistant,
+    maro: FakeMaro,
+    maro_port: int,
+    config_entry: MockConfigEntry,
+) -> None:
+    """A duplicate entry keeps working, without an ID."""
+    MockConfigEntry(domain=DOMAIN, unique_id="maro-1234").add_to_hass(hass)
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert config_entry.unique_id is None
+
+
+async def test_machine_id_unavailable(
+    hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
+) -> None:
+    """A machine that cannot be asked for its ID is set up, and asked next time."""
+    maro.machine_id = None
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert config_entry.unique_id is None
+
+    maro.machine_id = "maro-1234"
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    assert config_entry.unique_id == "maro-1234"
+
+
+async def test_machine_id_not_asked_while_offline(
+    hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
+) -> None:
+    """Do not delay the start by asking a machine that is switched off."""
+    config_entry.add_to_hass(hass)
+    with patch.object(
+        MaroClient, "get_status", side_effect=MaroUnreachableError("down")
+    ):
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert config_entry.unique_id is None
+    assert maro.requests == []
 
 
 async def test_setup_without_profiles(
