@@ -206,6 +206,7 @@ title: Maro Model 1 # optional, defaults to the device name
 The integration uses the machine's event stream (SSE) for status, heating and brew profile updates. No configuration is needed.
 Changes show up immediately, including ones made on the machine's touchscreen, e.g. picking or editing a profile.
 For heating, cup tray and profile changes made in Home Assistant, the machine also returns the new state directly.
+The machine sends new and changed brew profiles on its own (SSE), and Home Assistant shows them right away.
 
 **When the connection is lost**, Home Assistant reconnects on its own, with growing pauses of up to a minute.
 After reconnecting, the machine sends its current state, so no change is missed.
