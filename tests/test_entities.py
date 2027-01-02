@@ -44,7 +44,7 @@ from homeassistant.components.select import (
     SERVICE_SELECT_OPTION,
 )
 from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import SOURCE_IGNORE, ConfigEntryState
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     CONF_HOST,
@@ -968,6 +968,19 @@ async def test_machine_id_taken(
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     assert config_entry.state is ConfigEntryState.LOADED
     assert config_entry.unique_id is None
+
+
+async def test_machine_id_ignored(
+    hass: HomeAssistant, maro: FakeMaro, maro_port: int, config_entry: MockConfigEntry
+) -> None:
+    """The entry of a machine replaces its ignored discovery."""
+    MockConfigEntry(
+        domain=DOMAIN, unique_id="maro-1234", source=SOURCE_IGNORE
+    ).add_to_hass(hass)
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    assert config_entry.unique_id == "maro-1234"
+    assert hass.config_entries.async_entries(DOMAIN) == [config_entry]
 
 
 async def test_machine_id_unavailable(

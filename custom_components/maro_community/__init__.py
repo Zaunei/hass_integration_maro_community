@@ -10,6 +10,7 @@ from maro_api import MaroClient, MaroError, certificate_info
 
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig  # type: ignore[attr-defined]
+from homeassistant.config_entries import SOURCE_IGNORE
 from homeassistant.const import CONF_HOST, CONF_TOKEN, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import (
@@ -87,17 +88,28 @@ async def async_unload_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> boo
     return unloaded
 
 
+async def async_get_machine_id(client: MaroClient) -> str | None:
+    """Ask the machine for its ID; None if it cannot be asked."""
+    try:
+        return (await client.get_info()).id
+    except MaroError as err:
+        LOGGER.warning("Cannot ask %s for its ID: %s", client.host, err)
+        return None
+
+
 async def _async_fill_in_machine_id(
     hass: HomeAssistant, entry: MaroConfigEntry, client: MaroClient
 ) -> None:
     """Give an entry without an ID the one its machine reports."""
-    try:
-        info = await client.get_info()
-    except MaroError as err:
-        LOGGER.warning("Cannot ask %s for its ID: %s", client.host, err)
+    if (machine_id := await async_get_machine_id(client)) is None:
         return
-    if not hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, info.id):
-        hass.config_entries.async_update_entry(entry, unique_id=info.id)
+    other = hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, machine_id)
+    if other is not None:
+        if other.source != SOURCE_IGNORE:
+            return
+        # The user ignored the discovery of a machine that was already set up.
+        await hass.config_entries.async_remove(other.entry_id)
+    hass.config_entries.async_update_entry(entry, unique_id=machine_id)
 
 
 def _async_remove_reload_button(hass: HomeAssistant, entry: MaroConfigEntry) -> None:

@@ -11,8 +11,10 @@ from unittest.mock import patch
 
 from maro_api import (
     SERVICE_TYPE,
+    MaroAuthError,
     MaroClient,
     MaroConnectionError,
+    MaroError,
     MaroUnreachableError,
     certificate_info,
 )
@@ -642,7 +644,7 @@ async def test_zeroconf_flow(
     unreachable_hostname: None,
     announced: str,
 ) -> None:
-    """Set up a discovered machine; the ID it reports is the unique ID."""
+    """Set up a discovered machine; its entry gets the ID the machine reports."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN,
         context={"source": SOURCE_ZEROCONF},
@@ -805,12 +807,22 @@ async def test_zeroconf_shared_certificate(
     assert config_entry.data == data
 
 
+@pytest.mark.usefixtures("maro_port")
+@pytest.mark.parametrize(
+    ("error", "state"),
+    [
+        (MaroUnreachableError("down"), ConfigEntryState.LOADED),
+        # Another machine got the old address.
+        (MaroAuthError("rejected", 401), ConfigEntryState.SETUP_ERROR),
+    ],
+    ids=["offline", "rejected"],
+)
 async def test_zeroconf_updates_host(
     hass: HomeAssistant,
-    maro: FakeMaro,
-    maro_port: int,
     config_entry: MockConfigEntry,
     other_certificate: ServerCertificate,
+    error: MaroError,
+    state: ConfigEntryState,
 ) -> None:
     """Follow a discovered machine to its new address, and use it right away."""
     data = dict(config_entry.data)
@@ -818,12 +830,10 @@ async def test_zeroconf_updates_host(
     hass.config_entries.async_update_entry(
         config_entry, data={**data, CONF_HOST: "192.0.2.50"}, unique_id="maro-1234"
     )
-    with patch.object(
-        MaroClient, "get_status", side_effect=MaroUnreachableError("down")
-    ):
+    with patch.object(MaroClient, "get_status", side_effect=error):
         await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()
-    assert hass.states.get("sensor.maro_model_1_status").state == "offline"
+    assert config_entry.state is state
 
     # The host name fails; the address presents a certificate that is not trusted.
     with patch(
@@ -839,6 +849,8 @@ async def test_zeroconf_updates_host(
     # Only the address changed.
     assert config_entry.data == data
     assert hass.states.get("sensor.maro_model_1_status").state == "sleeping"
+    # Nobody has to re-authenticate anymore.
+    assert hass.config_entries.flow.async_progress() == []
 
 
 def test_zeroconf_manifest_matches_library() -> None:

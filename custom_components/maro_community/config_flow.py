@@ -41,6 +41,7 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
+from . import async_get_machine_id
 from .const import (
     CONF_CERTIFICATE,
     CONF_MODEL,
@@ -100,7 +101,7 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         hostname = discovery_info.hostname.rstrip(".")
         candidates = [hostname, machine.host] if hostname else [machine.host]
 
-        await self.async_set_unique_id(machine.id)
+        entry = await self.async_set_unique_id(machine.id)
         for candidate in candidates:
             self._async_abort_entries_match({CONF_HOST: candidate})
         errors: dict[str, str] = {}
@@ -109,7 +110,14 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
                 break
         if errors:
             return self.async_abort(reason="cannot_connect")
-        self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
+        if entry is not None:
+            # Unlike _abort_if_unique_id_configured, this also reloads an entry that
+            # failed to start, e.g. because another machine got its old address.
+            return self.async_update_reload_and_abort(
+                entry,
+                data_updates={CONF_HOST: self._host},
+                reason="already_configured",
+            )
 
         self.context["title_placeholders"] = {"name": machine.id}
         return await self._async_step_trust()
@@ -317,14 +325,10 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
         The announced ID may be wrong, as Avahi renames an announcement on a
         conflict. It is only kept if the machine cannot be asked for its ID.
         """
-        try:
-            info = await client.get_info()
-        except MaroError as err:
-            LOGGER.warning("Cannot ask %s for its ID: %s", client.host, err)
-        else:
+        if (machine_id := await async_get_machine_id(client)) is not None:
             # The discovery of the same machine may still be waiting for the user.
             # Home Assistant ends it once the entry is created.
-            await self.async_set_unique_id(info.id, raise_on_progress=False)
+            await self.async_set_unique_id(machine_id, raise_on_progress=False)
         if (previous := self._previous_entry()) is None:
             self._abort_if_unique_id_configured()
         elif previous.unique_id is not None and self.unique_id is not None:
