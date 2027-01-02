@@ -825,7 +825,7 @@ async def test_multiple_machines(
         title=config_entry.title,
         data={**config_entry.data, CONF_HOST: "192.0.2.2"},
     )
-    with patch("custom_components.maro_community.MaroClient", client):
+    with patch("custom_components.maro_community.trust.MaroClient", client):
         for entry in (first, second):
             entry.add_to_hass(hass)
             assert await hass.config_entries.async_setup(entry.entry_id)

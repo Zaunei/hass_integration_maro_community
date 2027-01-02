@@ -29,7 +29,7 @@ The **Reachability** of a machine that refuses the **Event stream**. It override
 _Avoid_: Unavailable, rejected
 
 **Locked out**:
-The **Reachability** of a machine that rejects the API token or presents another certificate than the trusted one. It overrides all others until the user authenticates again.
+The **Reachability** of a machine that rejects the API token or presents another certificate than the **Trusted certificate**. It overrides all others until the user authenticates again.
 _Avoid_: Unauthorized, refused
 
 **Grace period**:
@@ -43,6 +43,14 @@ _Avoid_: Selected profile, current profile
 **Browsing**:
 Narrowing the brew profiles by roaster and coffee, without changing the machine. It starts over at the **Active profile** whenever that changes.
 _Avoid_: Selecting, filtering
+
+**Presented certificate**:
+The certificate a machine shows when it is contacted, before it is trusted.
+_Avoid_: Fetched certificate, new certificate
+
+**Trusted certificate**:
+The only certificate Home Assistant accepts from the machine of an entry. It was signed by MARO or confirmed by the user.
+_Avoid_: Stored certificate, pinned certificate, known certificate
 
 **Machine ID**:
 The permanent name a machine gives itself, e.g. maro-1234. It alone decides whether two machines are the same one; their certificates do not, as machines may share one.

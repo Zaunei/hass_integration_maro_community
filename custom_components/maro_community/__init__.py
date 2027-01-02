@@ -17,7 +17,6 @@ from homeassistant.helpers import (
     entity_registry as er,
     issue_registry as ir,
 )
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
@@ -32,6 +31,7 @@ from .coordinator import (
 )
 from .reachability import Reachability
 from .recognition import async_get_reported_id, find_free_id, known_id
+from .trust import create_client
 
 PLATFORMS: list[Platform] = [
     Platform.NUMBER,
@@ -64,11 +64,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: MaroConfigEntry) -> bool
     """Set up a MARO espresso machine from a config entry."""
     _async_watch_certificate(hass, entry)
     _async_remove_reload_button(hass, entry)
-    client = MaroClient(
+    client = create_client(
+        hass,
         entry.data[CONF_HOST],
         entry.data[CONF_TOKEN],
-        session=async_get_clientsession(hass),
-        ca_cert=entry.data[CONF_CERTIFICATE],
+        entry.data[CONF_CERTIFICATE],
     )
     status = MaroStatusCoordinator(hass, entry, client)
     profiles = MaroProfilesCoordinator(hass, entry, client, status)
