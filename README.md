@@ -340,7 +340,7 @@ Use the entities above with the standard ones, e.g. `switch.turn_on` and `select
 
 - **Cannot connect:** make sure the machine is switched on and reachable from Home Assistant, and enter only the address, without `http://` or a port.
 - **The machine rejected the API token:** copy it again from *SYSTEM DATA → SYSTEM INFO → API Token*.
-- **The certificate changed:** this happens after a firmware update or a reset. Home Assistant asks you to re-authenticate; only confirm if you expect it, and compare the fingerprint as described in [Debug](#debug).
+- **The certificate changed:** this happens after a firmware update. Home Assistant asks you to re-authenticate; only confirm if you expect it, and compare the fingerprint as described in [Debug](#debug).
 - **Cup tray and preheating progress are missing:** they need machine firmware 2.2.2 or newer, and show up on their own after the update.
 - **Entities are unavailable:** see [Updates](#updates) for when that happens.
 - **The machine refuses the event stream:** a repair issue says so. Check that the machine runs firmware 2.2.1 or newer; Home Assistant retries every minute, see [Updates](#updates).

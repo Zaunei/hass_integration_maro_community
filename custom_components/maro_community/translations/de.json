@@ -53,7 +53,7 @@
       "invalid_auth": "Die Maschine hat den API-Token abgelehnt.",
       "invalid_certificate": "Das Zertifikat der Maschine ist nicht für maro-api ausgestellt oder abgelaufen.",
       "certificate_mismatch": "Die Maschine hat ein anderes Zertifikat als das angezeigte vorgelegt. Sende das Formular erneut ab, um das neue abzurufen und zu prüfen.",
-      "certificate_changed": "Dieses Zertifikat unterscheidet sich vom bisher vertrauten. Fahre nur fort, wenn du das erwartest, z. B. nach einem Firmware-Update oder einem Zurücksetzen der Maschine."
+      "certificate_changed": "Dieses Zertifikat unterscheidet sich vom bisher vertrauten. Fahre nur fort, wenn du das erwartest, z. B. nach einem Firmware-Update."
     },
     "abort": {
       "cannot_connect": "Verbindung zur Maschine fehlgeschlagen. Prüfe, ob sie eingeschaltet ist.",

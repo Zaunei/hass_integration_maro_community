@@ -53,7 +53,7 @@
       "invalid_auth": "The machine rejected the API token.",
       "invalid_certificate": "The machine presents a certificate that is not issued for maro-api or has expired.",
       "certificate_mismatch": "The machine presented a different certificate than the one shown. Submit again to fetch and check the new one.",
-      "certificate_changed": "This certificate differs from the one trusted before. Only continue if you expect that, e.g. after a firmware update or a reset of the machine."
+      "certificate_changed": "This certificate differs from the one trusted before. Only continue if you expect that, e.g. after a firmware update."
     },
     "abort": {
       "cannot_connect": "Failed to connect to the machine. Check that it is switched on.",
