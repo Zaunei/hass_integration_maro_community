@@ -140,7 +140,7 @@ class MaroConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Change the machine's address or trust a new certificate."""
+        """Change the machine's address or trust the certificate it presents now."""
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
         if user_input is not None:

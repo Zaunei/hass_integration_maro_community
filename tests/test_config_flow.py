@@ -95,7 +95,7 @@ async def test_user_flow(hass: HomeAssistant, maro: FakeMaro, maro_port: int) ->
     assert result["result"].state is ConfigEntryState.LOADED
 
 
-async def test_user_flow_known_certificate(
+async def test_user_flow_certificate_signed_by_maro(
     hass: HomeAssistant, maro: FakeMaro, maro_port: int
 ) -> None:
     """Skip confirmation for a certificate signed by the trusted root."""
@@ -375,25 +375,36 @@ async def test_user_flow_certificate_replaced(
     assert result["data"][CONF_CERTIFICATE] == other_certificate.cert_pem
 
 
-async def test_reauth_certificate_replaced(
+@pytest.mark.usefixtures("maro_port")
+@pytest.mark.parametrize("source", [SOURCE_REAUTH, SOURCE_RECONFIGURE])
+async def test_update_certificate_replaced(
     hass: HomeAssistant,
     maro: FakeMaro,
-    maro_port: int,
     config_entry: MockConfigEntry,
     other_certificate: ServerCertificate,
+    source: str,
 ) -> None:
-    """Go back to the start of the reauth when the certificate changed meanwhile."""
+    """Go back to the start of the flow when the certificate changed meanwhile."""
     config_entry.add_to_hass(hass)
-    result = await config_entry.start_reauth_flow(hass)
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    if source == SOURCE_REAUTH:
+        result = await config_entry.start_reauth_flow(hass)
+        user_input = {}
+    else:
+        result = await config_entry.start_reconfigure_flow(hass)
+        user_input = {CONF_HOST: "127.0.0.1"}
+    start = result["step_id"]
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input
+    )
     assert result["step_id"] == "certificate"
 
     await maro.replace_certificate(other_certificate)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_TOKEN: TOKEN}
     )
-    assert result["step_id"] == "reauth_confirm"
+    assert result["step_id"] == start
     assert result["errors"] == {"base": "certificate_mismatch"}
+    assert maro.requests == []
 
 
 @pytest.mark.parametrize(
